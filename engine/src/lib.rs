@@ -54,6 +54,13 @@
 //!     Ok(())
 //! }
 //! ```
+//! # Application-defined contexts
+//!
+//! Implement [`ExecutionContextReader`] to read fields, list matchers, and user data
+//! from an application struct. [`ContextFamily`] connects that struct's request
+//! lifetime to the compiler, allowing a compiled filter to be reused across
+//! requests. Its documentation includes a complete example. [`ExecutionContext`]
+//! remains the default through [`ExecutionContextFamily`].
 #![warn(missing_docs)]
 #![warn(rust_2018_idioms)]
 #![allow(clippy::upper_case_acronyms)]
@@ -93,7 +100,8 @@ pub use self::ast::visitor::{Visitor, VisitorMut};
 pub use self::ast::{Expr, FilterAst, FilterValueAst, FilterValueExpr, ValueExpr};
 pub use self::compiler::{Compiler, DefaultCompiler};
 pub use self::execution_context::{
-    ExecutionContext, ExecutionContextGuard, InvalidListMatcherError, SetFieldValueError,
+    ContextFamily, ExecutionContext, ExecutionContextFamily, ExecutionContextGuard,
+    ExecutionContextReader, InvalidListMatcherError, SetFieldValueError,
 };
 pub use self::filter::{
     CompiledExpr, CompiledOneExpr, CompiledValueExpr, CompiledVecExpr, Filter, FilterValue,

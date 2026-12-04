@@ -7,6 +7,7 @@ use serde::ser::{SerializeMap, SerializeSeq, Serializer};
 use std::borrow::Cow;
 use std::fmt;
 use std::fmt::Debug;
+use std::marker::PhantomData;
 use thiserror::Error;
 
 /// An error that occurs when setting the field value in the [`crate::ExecutionContext`].
@@ -230,6 +231,30 @@ impl<'e, U> ExecutionContext<'e, U> {
         self.list_matchers
             .iter_mut()
             .for_each(|list_matcher| list_matcher.clear());
+    }
+}
+
+impl<U> ExecutionContextReader for ExecutionContext<'_, U> {
+    type UserData = U;
+
+    #[inline]
+    fn scheme(&self) -> &Scheme {
+        ExecutionContext::scheme(self)
+    }
+
+    #[inline]
+    fn get_field_value(&self, field: FieldRef<'_>) -> Option<&LhsValue<'_>> {
+        ExecutionContext::get_field_value(self, field)
+    }
+
+    #[inline]
+    fn get_list_matcher(&self, list: ListRef<'_>) -> &dyn ListMatcher {
+        ExecutionContext::get_list_matcher(self, list)
+    }
+
+    #[inline]
+    fn get_user_data(&self) -> &U {
+        ExecutionContext::get_user_data(self)
     }
 }
 
@@ -523,6 +548,206 @@ impl<U> Serialize for ExecutionContext<'_, U> {
     }
 }
 
+/// Read access to the runtime data used when evaluating filters.
+///
+/// Implement this trait on an application context to expose its scheme, field
+/// values, list matchers, and user data. Implement [`ContextFamily`] on a marker
+/// type to compile filters for that context. [`ExecutionContext`] provides the
+/// default implementation, and references to any implementation also implement
+/// this trait.
+///
+/// # Values and lifetimes
+///
+/// Returned references borrow `self`, independently of the lifetime of the
+/// field or list handle. Field values may own their contents or borrow request
+/// data; neither requires copying into an [`ExecutionContext`]. The inner
+/// lifetime of the returned [`LhsValue`] is also tied to the borrow of `self`.
+///
+/// This read interface permits borrowed user-data types. Compiled filters use
+/// [`ContextFamily::UserData`], whose type must be `'static`; a context can still
+/// borrow an instance of that user-data type for one evaluation.
+///
+/// # Implementation contract
+///
+/// - The scheme must describe the fields and lists exposed by the context.
+///   Clones of the same [`struct@Scheme`] share its identity; independently constructed
+///   schemes are not interchangeable even when their definitions are identical.
+/// - Present field values must have their registered Wirefilter types.
+/// - Checked field and list getters must reject handles from another scheme.
+/// - An unset field returns `None` from the getter, including a mandatory field.
+///   Filter evaluation panics if an expression reads an unset mandatory field.
+///
+/// Filter evaluation enforces mandatory-field requirements independently of the
+/// reader implementation.
+///
+/// Storage, population, mutation, and user-data preparation are application
+/// responsibilities. This trait requires neither `Send` nor `Sync`; the caller
+/// must satisfy any threading requirements of the environment running a filter.
+pub trait ExecutionContextReader {
+    /// Application data available to custom evaluation logic.
+    type UserData;
+
+    /// Returns the scheme describing this context's fields and lists.
+    fn scheme(&self) -> &Scheme;
+
+    /// Returns a field's value, or `None` if it has not been provided.
+    ///
+    /// A returned value must have the type registered for `field`. An unset
+    /// mandatory field also returns `None`; checking whether an expression
+    /// requires that value is the evaluator's responsibility.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `field` belongs to a different scheme.
+    fn get_field_value(&self, field: FieldRef<'_>) -> Option<&LhsValue<'_>>;
+
+    /// Returns the matcher for a registered list type.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `list` belongs to a different scheme.
+    fn get_list_matcher(&self, list: ListRef<'_>) -> &dyn ListMatcher;
+
+    /// Returns the application data associated with this context.
+    fn get_user_data(&self) -> &Self::UserData;
+}
+
+impl<C: ExecutionContextReader + ?Sized> ExecutionContextReader for &C {
+    type UserData = C::UserData;
+
+    #[inline]
+    fn scheme(&self) -> &Scheme {
+        (**self).scheme()
+    }
+
+    #[inline]
+    fn get_field_value(&self, field: FieldRef<'_>) -> Option<&LhsValue<'_>> {
+        (**self).get_field_value(field)
+    }
+
+    #[inline]
+    fn get_list_matcher(&self, list: ListRef<'_>) -> &dyn ListMatcher {
+        (**self).get_list_matcher(list)
+    }
+
+    #[inline]
+    fn get_user_data(&self) -> &Self::UserData {
+        (**self).get_user_data()
+    }
+}
+
+/// Identifies the context type a compiler targets for each request-data lifetime.
+///
+/// [`ExecutionContextReader`] describes reads from a context instance. `ContextFamily`
+/// connects that implementation to compilation through [`Self::Context`], for
+/// example `type Context<'data> = RequestContext<'data>`. The marker identifies
+/// one context type across borrow lifetimes; it does not group runtime contexts.
+///
+/// Compiled filters are parameterized by this marker and accept a fresh context
+/// borrow on each execution. Field and list reads use static dispatch. No context
+/// instance is retained by the compiled filter.
+///
+/// The request-data lifetime is independent of the shorter borrow used for an
+/// evaluation. Returned field references and computed [`LhsValue`]s are tied to
+/// that evaluation borrow, so a filter can outlive the requests it evaluates.
+/// The `'static` bounds on this trait and [`Self::UserData`] apply to their types,
+/// not to individual requests, context values, or user-data instances.
+///
+/// # Borrowed request context
+///
+/// This example reuses stored scheme/list/user-data state while reading a field
+/// directly from each request. The filter is compiled before either request.
+///
+/// ```
+/// use wirefilter::{
+///     ContextFamily, DefaultCompiler, ExecutionContext, ExecutionContextReader, FieldRef,
+///     LhsValue, ListMatcher, ListRef, Scheme,
+/// };
+///
+/// struct RequestContext<'data> {
+///     state: &'data ExecutionContext<'static>,
+///     host: &'data LhsValue<'data>,
+/// }
+///
+/// impl ExecutionContextReader for RequestContext<'_> {
+///     type UserData = ();
+///
+///     fn scheme(&self) -> &Scheme {
+///         self.state.scheme()
+///     }
+///
+///     fn get_field_value(&self, field: FieldRef<'_>) -> Option<&LhsValue<'_>> {
+///         assert_eq!(self.scheme(), field.scheme());
+///         match field.name() {
+///             "host" => Some(self.host),
+///             _ => None,
+///         }
+///     }
+///
+///     fn get_list_matcher(&self, list: ListRef<'_>) -> &dyn ListMatcher {
+///         self.state.get_list_matcher(list)
+///     }
+///
+///     fn get_user_data(&self) -> &() {
+///         self.state.get_user_data()
+///     }
+/// }
+///
+/// struct RequestContextFamily;
+/// impl ContextFamily for RequestContextFamily {
+///     type Context<'data> = RequestContext<'data>;
+///     type UserData = ();
+/// }
+///
+/// let scheme = Scheme! { host: Bytes }.build();
+/// let filter = scheme
+///     .parse(r#"host == "example.com""#)
+///     .unwrap()
+///     .compile_with_compiler(&mut DefaultCompiler::<RequestContextFamily>::new_with_context());
+/// let state = ExecutionContext::new(&scheme);
+/// for (host, expected) in [("example.com", true), ("example.net", false)] {
+///     let host = Box::<str>::from(host);
+///     let value = LhsValue::from(host.as_bytes());
+///     let context = RequestContext {
+///         state: &state,
+///         host: &value,
+///     };
+///     assert_eq!(filter.execute(&context).unwrap(), expected);
+/// }
+/// ```
+///
+/// # Owned contexts and `ExecutionContext`
+///
+/// A context type that contains no request borrows can map every lifetime to the
+/// same type: `type Context<'data> = OwnedContext`. It still implements
+/// [`ExecutionContextReader`] and supplies the same user-data type as its marker.
+///
+/// [`ExecutionContextFamily<U>`] selects [`ExecutionContext<'data, U>`]. Compiled
+/// expressions and filters default to `ExecutionContextFamily<()>`;
+/// [`crate::FilterAst::compile`] uses that default. To use [`ExecutionContext`]
+/// with custom user data, select `ExecutionContextFamily<MyUserData>`.
+/// [`crate::DefaultCompiler::new`] can infer the user-data type from use.
+/// Custom compilers select their marker through [`crate::Compiler::ContextFamily`].
+pub trait ContextFamily: 'static {
+    /// Data available to compiler customizations during execution.
+    type UserData: 'static;
+
+    /// Context whose field values may borrow application data for `'data`.
+    type Context<'data>: ExecutionContextReader<UserData = Self::UserData>;
+}
+
+/// Selects [`ExecutionContext`] for each request-data lifetime.
+///
+/// `ExecutionContextFamily<U>::Context<'data>` is `ExecutionContext<'data, U>`.
+/// This marker is the default on compiled filters and expressions; constructing
+/// a context still uses [`ExecutionContext::new`] or [`ExecutionContext::new_with`].
+pub struct ExecutionContextFamily<U = ()>(PhantomData<fn() -> U>);
+
+impl<U: 'static> ContextFamily for ExecutionContextFamily<U> {
+    type Context<'data> = ExecutionContext<'data, U>;
+    type UserData = U;
+}
+
 #[test]
 fn test_clear_field_value() {
     let scheme = Scheme! { body: Bytes, flag: Bool }.build();
@@ -786,4 +1011,77 @@ fn test_clear() {
 
     assert_eq!(ctx.get_field_value(bool_field), None);
     assert_eq!(ctx.get_field_value(ip_field), None);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Bytes, ExecutionContext, NeverList};
+
+    fn scheme() -> Scheme {
+        let mut builder = Scheme! { payload: Bytes, missing: Bool };
+        builder.add_list(Type::Bytes, NeverList::default()).unwrap();
+        builder.build()
+    }
+
+    // The result must outlive the temporary field handle without requiring
+    // either the context or its user data to be 'static.
+    fn read_payload<C: ExecutionContextReader + ?Sized>(ctx: &C) -> &LhsValue<'_> {
+        let field = ctx.scheme().get_field("payload").unwrap().to_owned();
+        ctx.get_field_value(field.as_ref()).unwrap()
+    }
+
+    #[test]
+    fn test_borrowed_reads() {
+        let scheme = scheme();
+        let payload = Box::<str>::from("request payload");
+        let user_data = Box::<str>::from("request data");
+        let mut stored = ExecutionContext::new_with(&scheme, || user_data.as_ref());
+        stored
+            .set_field_value_from_name("payload", payload.as_bytes())
+            .unwrap();
+
+        let concrete_value = read_payload(&stored);
+        let ctx: &dyn ExecutionContextReader<UserData = &str> = &stored;
+        let value = read_payload(ctx);
+        assert!(std::ptr::eq(concrete_value, value));
+        assert!(matches!(value, LhsValue::Bytes(Bytes::Borrowed(_))));
+        assert_eq!(value, &LhsValue::from(payload.as_bytes()));
+        assert_eq!(ctx.scheme(), &scheme);
+        assert_eq!(*ctx.get_user_data(), user_data.as_ref());
+
+        let missing = scheme.get_field("missing").unwrap();
+        assert!(!missing.optional());
+        assert_eq!(ctx.get_field_value(missing), None);
+
+        let matcher = ctx.get_list_matcher(scheme.get_list(&Type::Bytes).unwrap());
+        assert!(!matcher.match_value("example", value));
+        assert!(stored.get_list_matcher_from_type(&Type::Int).is_none());
+        assert!(std::ptr::eq(
+            matcher,
+            stored.get_list_matcher_from_type(&Type::Bytes).unwrap(),
+        ));
+
+        stored.clear();
+        assert!(
+            ExecutionContextReader::get_field_value(&stored, scheme.get_field("payload").unwrap(),)
+                .is_none()
+        );
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_field_scheme_mismatch() {
+        let stored = ExecutionContext::<()>::new(&scheme());
+        let other = scheme();
+        ExecutionContextReader::get_field_value(&stored, other.get_field("payload").unwrap());
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_list_scheme_mismatch() {
+        let stored = ExecutionContext::<()>::new(&scheme());
+        let other = scheme();
+        ExecutionContextReader::get_list_matcher(&stored, other.get_list(&Type::Bytes).unwrap());
+    }
 }
