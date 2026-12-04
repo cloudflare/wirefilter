@@ -1,6 +1,6 @@
 use crate::lex::{LexErrorKind, LexResult, LexWith, span};
 use crate::rhs_types::bytes::lex_raw_string_as_str;
-use crate::{Compare, ExecutionContext, FilterParser, LhsValue};
+use crate::{Compare, ContextFamily, FilterParser, LhsValue};
 use cfg_if::cfg_if;
 use serde::{Serialize, Serializer};
 use std::fmt::{self, Debug, Display, Formatter};
@@ -146,9 +146,9 @@ pub enum Error {
     Other(Box<str>),
 }
 
-impl<U> Compare<U> for Regex {
+impl<F: ContextFamily> Compare<F> for Regex {
     #[inline]
-    fn compare<'e>(&self, value: &LhsValue<'e>, _: &'e ExecutionContext<'e, U>) -> bool {
+    fn compare<'ctx, 'data>(&self, value: &LhsValue<'ctx>, _: &'ctx F::Context<'data>) -> bool {
         self.is_match(match value {
             LhsValue::Bytes(bytes) => bytes,
             _ => unreachable!(),
@@ -156,9 +156,9 @@ impl<U> Compare<U> for Regex {
     }
 }
 
-impl<U> Compare<U> for CompiledRegex {
+impl<F: ContextFamily> Compare<F> for CompiledRegex {
     #[inline]
-    fn compare<'e>(&self, value: &LhsValue<'e>, _: &'e ExecutionContext<'e, U>) -> bool {
+    fn compare<'ctx, 'data>(&self, value: &LhsValue<'ctx>, _: &'ctx F::Context<'data>) -> bool {
         self.is_match(match value {
             LhsValue::Bytes(bytes) => bytes,
             _ => unreachable!(),

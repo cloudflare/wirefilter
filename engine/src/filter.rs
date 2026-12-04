@@ -5,19 +5,23 @@
 //! their `execute` methods and aggregating results into a single boolean value
 //! as recursion unwinds.
 
-use crate::execution_context::ExecutionContext;
 use crate::lhs_types::TypedArray;
 use crate::scheme::{Scheme, SchemeMismatchError};
 use crate::types::{LhsValue, Type};
+use crate::{ContextFamily, ExecutionContextFamily, ExecutionContextReader};
 use std::fmt;
 
-type BoxedClosureToOneBool<U> =
-    Box<dyn for<'e> Fn(&'e ExecutionContext<'e, U>) -> bool + Sync + Send + 'static>;
+type BoxedClosureToOneBool<F> = Box<
+    dyn for<'ctx, 'data> Fn(&'ctx <F as ContextFamily>::Context<'data>) -> bool
+        + Sync
+        + Send
+        + 'static,
+>;
 
 /// Boxed closure for [`crate::Expr`] AST node that evaluates to a simple [`bool`].
-pub struct CompiledOneExpr<U = ()>(BoxedClosureToOneBool<U>);
+pub struct CompiledOneExpr<F: ContextFamily = ExecutionContextFamily<()>>(BoxedClosureToOneBool<F>);
 
-impl<U> fmt::Debug for CompiledOneExpr<U> {
+impl<F: ContextFamily> fmt::Debug for CompiledOneExpr<F> {
     fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt.debug_tuple("CompiledOneExpr")
             .field(&((&*self.0) as *const _))
@@ -25,35 +29,38 @@ impl<U> fmt::Debug for CompiledOneExpr<U> {
     }
 }
 
-impl<U> CompiledOneExpr<U> {
+impl<F: ContextFamily> CompiledOneExpr<F> {
     /// Creates a compiled expression IR from a generic closure.
     pub fn new(
-        closure: impl for<'e> Fn(&'e ExecutionContext<'e, U>) -> bool + Sync + Send + 'static,
+        closure: impl for<'ctx, 'data> Fn(&'ctx F::Context<'data>) -> bool + Sync + Send + 'static,
     ) -> Self {
         CompiledOneExpr(Box::new(closure))
     }
 
     /// Executes the closure against a provided context with values.
-    pub fn execute<'e>(&self, ctx: &'e ExecutionContext<'e, U>) -> bool {
+    pub fn execute<'ctx, 'data>(&self, ctx: &'ctx F::Context<'data>) -> bool {
         self.0(ctx)
     }
 
     /// Extracts the underlying boxed closure.
-    pub fn into_boxed_closure(self) -> BoxedClosureToOneBool<U> {
+    pub fn into_boxed_closure(self) -> BoxedClosureToOneBool<F> {
         self.0
     }
 }
 
 pub(crate) type CompiledVecExprResult = TypedArray<'static, bool>;
 
-type BoxedClosureToVecBool<U> = Box<
-    dyn for<'e> Fn(&'e ExecutionContext<'e, U>) -> CompiledVecExprResult + Sync + Send + 'static,
+type BoxedClosureToVecBool<F> = Box<
+    dyn for<'ctx, 'data> Fn(&'ctx <F as ContextFamily>::Context<'data>) -> CompiledVecExprResult
+        + Sync
+        + Send
+        + 'static,
 >;
 
 /// Boxed closure for [`crate::Expr`] AST node that evaluates to a list of [`bool`].
-pub struct CompiledVecExpr<U = ()>(BoxedClosureToVecBool<U>);
+pub struct CompiledVecExpr<F: ContextFamily = ExecutionContextFamily<()>>(BoxedClosureToVecBool<F>);
 
-impl<U> fmt::Debug for CompiledVecExpr<U> {
+impl<F: ContextFamily> fmt::Debug for CompiledVecExpr<F> {
     fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt.debug_tuple("CompiledVecExpr")
             .field(&((&*self.0) as *const _))
@@ -61,10 +68,10 @@ impl<U> fmt::Debug for CompiledVecExpr<U> {
     }
 }
 
-impl<U> CompiledVecExpr<U> {
+impl<F: ContextFamily> CompiledVecExpr<F> {
     /// Creates a compiled expression IR from a generic closure.
     pub fn new(
-        closure: impl for<'e> Fn(&'e ExecutionContext<'e, U>) -> CompiledVecExprResult
+        closure: impl for<'ctx, 'data> Fn(&'ctx F::Context<'data>) -> CompiledVecExprResult
         + Sync
         + Send
         + 'static,
@@ -73,28 +80,36 @@ impl<U> CompiledVecExpr<U> {
     }
 
     /// Executes the closure against a provided context with values.
-    pub fn execute<'e>(&self, ctx: &'e ExecutionContext<'e, U>) -> CompiledVecExprResult {
+    pub fn execute<'ctx, 'data>(&self, ctx: &'ctx F::Context<'data>) -> CompiledVecExprResult {
         self.0(ctx)
     }
 
     /// Extracts the underlying boxed closure.
-    pub fn into_boxed_closure(self) -> BoxedClosureToVecBool<U> {
+    pub fn into_boxed_closure(self) -> BoxedClosureToVecBool<F> {
         self.0
     }
 }
 
 /// Enum of boxed closure for [`crate::Expr`] AST nodes.
-#[derive(Debug)]
-pub enum CompiledExpr<U = ()> {
+pub enum CompiledExpr<F: ContextFamily = ExecutionContextFamily<()>> {
     /// Variant for [`crate::Expr`] AST node that evaluates to a simple [`bool`].
-    One(CompiledOneExpr<U>),
+    One(CompiledOneExpr<F>),
     /// Variant for [`crate::Expr`] AST node that evaluates to a list of [`bool`].
-    Vec(CompiledVecExpr<U>),
+    Vec(CompiledVecExpr<F>),
 }
 
-impl<U> CompiledExpr<U> {
+impl<F: ContextFamily> fmt::Debug for CompiledExpr<F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::One(expr) => f.debug_tuple("One").field(expr).finish(),
+            Self::Vec(expr) => f.debug_tuple("Vec").field(expr).finish(),
+        }
+    }
+}
+
+impl<F: ContextFamily> CompiledExpr<F> {
     #[cfg(test)]
-    pub(crate) fn execute_one<'e>(&self, ctx: &'e ExecutionContext<'e, U>) -> bool {
+    pub(crate) fn execute_one<'ctx, 'data>(&self, ctx: &'ctx F::Context<'data>) -> bool {
         match self {
             CompiledExpr::One(one) => one.execute(ctx),
             CompiledExpr::Vec(_) => unreachable!(),
@@ -102,9 +117,9 @@ impl<U> CompiledExpr<U> {
     }
 
     #[cfg(test)]
-    pub(crate) fn execute_vec<'e>(
+    pub(crate) fn execute_vec<'ctx, 'data>(
         &self,
-        ctx: &'e ExecutionContext<'e, U>,
+        ctx: &'ctx F::Context<'data>,
     ) -> CompiledVecExprResult {
         match self {
             CompiledExpr::One(_) => unreachable!(),
@@ -127,14 +142,17 @@ impl From<Type> for CompiledValueResult<'_> {
     }
 }
 
-type BoxedClosureToValue<U> = Box<
-    dyn for<'e> Fn(&'e ExecutionContext<'e, U>) -> CompiledValueResult<'e> + Sync + Send + 'static,
+type BoxedClosureToValue<F> = Box<
+    dyn for<'ctx, 'data> Fn(&'ctx <F as ContextFamily>::Context<'data>) -> CompiledValueResult<'ctx>
+        + Sync
+        + Send
+        + 'static,
 >;
 
 /// Boxed closure for [`crate::ValueExpr`] AST node that evaluates to an [`LhsValue`].
-pub struct CompiledValueExpr<U = ()>(BoxedClosureToValue<U>);
+pub struct CompiledValueExpr<F: ContextFamily = ExecutionContextFamily<()>>(BoxedClosureToValue<F>);
 
-impl<U> fmt::Debug for CompiledValueExpr<U> {
+impl<F: ContextFamily> fmt::Debug for CompiledValueExpr<F> {
     fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt.debug_tuple("CompiledValueExpr")
             .field(&((&*self.0) as *const _))
@@ -142,10 +160,10 @@ impl<U> fmt::Debug for CompiledValueExpr<U> {
     }
 }
 
-impl<U> CompiledValueExpr<U> {
+impl<F: ContextFamily> CompiledValueExpr<F> {
     /// Creates a compiled expression IR from a generic closure.
     pub fn new(
-        closure: impl for<'e> Fn(&'e ExecutionContext<'e, U>) -> CompiledValueResult<'e>
+        closure: impl for<'ctx, 'data> Fn(&'ctx F::Context<'data>) -> CompiledValueResult<'ctx>
         + Sync
         + Send
         + 'static,
@@ -154,12 +172,12 @@ impl<U> CompiledValueExpr<U> {
     }
 
     /// Executes the closure against a provided context with values.
-    pub fn execute<'e>(&self, ctx: &'e ExecutionContext<'e, U>) -> CompiledValueResult<'e> {
+    pub fn execute<'ctx, 'data>(&self, ctx: &'ctx F::Context<'data>) -> CompiledValueResult<'ctx> {
         self.0(ctx)
     }
 
     /// Extracts the underlying boxed closure.
-    pub fn into_boxed_closure(self) -> BoxedClosureToValue<U> {
+    pub fn into_boxed_closure(self) -> BoxedClosureToValue<F> {
         self.0
     }
 }
@@ -179,12 +197,12 @@ impl<U> CompiledValueExpr<U> {
 /// In the future the underlying representation might change, but for now it
 /// provides the best trade-off between safety and performance of compilation
 /// and execution.
-pub struct Filter<U = ()> {
-    root_expr: CompiledOneExpr<U>,
+pub struct Filter<F: ContextFamily = ExecutionContextFamily<()>> {
+    root_expr: CompiledOneExpr<F>,
     scheme: Scheme,
 }
 
-impl<U> std::fmt::Debug for Filter<U> {
+impl<F: ContextFamily> std::fmt::Debug for Filter<F> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Filter")
             .field("root", &self.root_expr)
@@ -193,16 +211,16 @@ impl<U> std::fmt::Debug for Filter<U> {
     }
 }
 
-impl<U> Filter<U> {
+impl<F: ContextFamily> Filter<F> {
     /// Creates a compiled expression IR from a generic closure.
-    pub(crate) fn new(root_expr: CompiledOneExpr<U>, scheme: Scheme) -> Self {
+    pub(crate) fn new(root_expr: CompiledOneExpr<F>, scheme: Scheme) -> Self {
         Filter { root_expr, scheme }
     }
 
     /// Executes a compiled filter expression against a provided context with values.
-    pub fn execute<'e>(
+    pub fn execute<'ctx, 'data>(
         &self,
-        ctx: &'e ExecutionContext<'e, U>,
+        ctx: &'ctx F::Context<'data>,
     ) -> Result<bool, SchemeMismatchError> {
         if ctx.scheme() == &self.scheme {
             Ok(self.root_expr.execute(ctx))
@@ -213,22 +231,22 @@ impl<U> Filter<U> {
 }
 
 /// An IR for a compiled value expression.
-pub struct FilterValue<U = ()> {
-    root_expr: CompiledValueExpr<U>,
+pub struct FilterValue<F: ContextFamily = ExecutionContextFamily<()>> {
+    root_expr: CompiledValueExpr<F>,
     scheme: Scheme,
 }
 
-impl<U> FilterValue<U> {
+impl<F: ContextFamily> FilterValue<F> {
     /// Creates a compiled expression IR from a generic closure.
-    pub(crate) fn new(root_expr: CompiledValueExpr<U>, scheme: Scheme) -> Self {
+    pub(crate) fn new(root_expr: CompiledValueExpr<F>, scheme: Scheme) -> Self {
         FilterValue { root_expr, scheme }
     }
 
     /// Executes a compiled value expression against a provided context with values.
-    pub fn execute<'e>(
+    pub fn execute<'ctx, 'data>(
         &self,
-        ctx: &'e ExecutionContext<'e, U>,
-    ) -> Result<Result<LhsValue<'e>, Type>, SchemeMismatchError> {
+        ctx: &'ctx F::Context<'data>,
+    ) -> Result<Result<LhsValue<'ctx>, Type>, SchemeMismatchError> {
         if ctx.scheme() == &self.scheme {
             Ok(self.root_expr.execute(ctx))
         } else {
@@ -239,7 +257,7 @@ impl<U> FilterValue<U> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Filter, SchemeMismatchError};
+    use super::{ExecutionContextFamily, Filter, SchemeMismatchError};
     use crate::execution_context::ExecutionContext;
 
     #[test]
@@ -253,11 +271,105 @@ mod tests {
     }
 
     #[test]
+    fn test_invariant_borrowed_context_can_reset_after_evaluation() {
+        use crate::{
+            Bytes, ContextFamily, DefaultCompiler, ExecutionContextReader, FieldRef, LhsValue,
+            ListMatcher, ListRef, Scheme,
+        };
+        use std::sync::OnceLock;
+
+        struct RequestContext<'data> {
+            scheme: &'data Scheme,
+            input: &'data [u8],
+            value: OnceLock<LhsValue<'data>>,
+        }
+
+        impl<'data> RequestContext<'data> {
+            fn reset(&mut self, input: &'data [u8]) {
+                assert!(self.value.take().is_some());
+                self.input = input;
+            }
+        }
+
+        impl ExecutionContextReader for RequestContext<'_> {
+            type UserData = ();
+
+            fn scheme(&self) -> &Scheme {
+                self.scheme
+            }
+
+            fn get_field_value(&self, field: FieldRef<'_>) -> Option<&LhsValue<'_>> {
+                assert_eq!(field.scheme(), self.scheme);
+                assert_eq!(field.name(), "payload");
+                Some(self.value.get_or_init(|| self.input.into()))
+            }
+
+            fn get_list_matcher(&self, _: ListRef<'_>) -> &dyn ListMatcher {
+                unreachable!("this scheme has no registered lists")
+            }
+
+            fn get_user_data(&self) -> &() {
+                &()
+            }
+        }
+
+        struct RequestContextFamily;
+
+        impl ContextFamily for RequestContextFamily {
+            type Context<'data> = RequestContext<'data>;
+            type UserData = ();
+        }
+
+        let scheme = Scheme! { payload: Bytes }.build();
+        let mut compiler = DefaultCompiler::<RequestContextFamily>::new_with_context();
+        let filter = scheme
+            .parse(r#"payload == "first""#)
+            .unwrap()
+            .compile_with_compiler(&mut compiler);
+        let value_filter = scheme
+            .parse_value("payload")
+            .unwrap()
+            .compile_with_compiler(&mut compiler);
+
+        let first = Box::<str>::from("first");
+        let second = Box::<str>::from("second");
+        let mut ctx = RequestContext {
+            scheme: &scheme,
+            input: first.as_bytes(),
+            value: OnceLock::new(),
+        };
+        {
+            assert_eq!(filter.execute(&ctx), Ok(true));
+            let result = value_filter.execute(&ctx).unwrap().unwrap();
+            let LhsValue::Bytes(Bytes::Borrowed(bytes)) = result else {
+                panic!("field extraction must preserve borrowed input bytes");
+            };
+            assert_eq!(bytes, first.as_bytes());
+            assert_eq!(bytes.as_ptr(), first.as_bytes().as_ptr());
+        }
+
+        // OnceLock makes the request-data lifetime invariant. The evaluation
+        // borrow must end before the request data does, allowing this reset.
+        ctx.reset(second.as_bytes());
+        assert!(ctx.value.get().is_none());
+        {
+            assert_eq!(filter.execute(&ctx), Ok(false));
+            let result = value_filter.execute(&ctx).unwrap().unwrap();
+            let LhsValue::Bytes(Bytes::Borrowed(bytes)) = result else {
+                panic!("field extraction must preserve borrowed input bytes");
+            };
+            assert_eq!(bytes, second.as_bytes());
+            assert_eq!(bytes.as_ptr(), second.as_bytes().as_ptr());
+        }
+        ctx.reset(first.as_bytes());
+    }
+
+    #[test]
     fn ensure_send_and_sync() {
         fn is_send<T: Send>() {}
         fn is_sync<T: Sync>() {}
 
-        is_send::<Filter<ExecutionContext<'_>>>();
-        is_sync::<Filter<ExecutionContext<'_>>>();
+        is_send::<Filter<ExecutionContextFamily<std::cell::Cell<usize>>>>();
+        is_sync::<Filter<ExecutionContextFamily<std::cell::Cell<usize>>>>();
     }
 }
