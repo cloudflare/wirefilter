@@ -3,7 +3,7 @@ use super::field_expr::IdentifierExpr;
 use super::parse::FilterParser;
 use super::visitor::{Visitor, VisitorMut};
 use crate::compiler::Compiler;
-use crate::execution_context::ExecutionContext;
+use crate::execution_context::{ContextFamily, ExecutionContextFamily, ExecutionContextReader};
 use crate::filter::{CompiledExpr, CompiledOneExpr, CompiledValueExpr, CompiledVecExpr};
 use crate::lex::{Lex, LexErrorKind, LexResult, LexWith, expect, skip_space, span};
 use crate::lhs_types::{Array, Map, TypedArray};
@@ -15,8 +15,8 @@ use serde::{Serialize, Serializer};
 const BOOL_ARRAY: TypedArray<'_, bool> = TypedArray::new();
 
 #[inline]
-fn read_field_value<'a, U>(
-    ctx: &'a ExecutionContext<'_, U>,
+fn read_field_value<'a, C: ExecutionContextReader + ?Sized>(
+    ctx: &'a C,
     field: FieldRef<'_>,
 ) -> Option<&'a LhsValue<'a>> {
     match ctx.get_field_value(field) {
@@ -70,7 +70,10 @@ impl ValueExpr for IndexExpr {
         }
     }
 
-    fn compile_with_compiler<C: Compiler>(self, compiler: &mut C) -> CompiledValueExpr<C::U> {
+    fn compile_with_compiler<C: Compiler>(
+        self,
+        compiler: &mut C,
+    ) -> CompiledValueExpr<C::ContextFamily> {
         let mut ty = self.get_type();
         let map_each_count = self.map_each_count();
         let Self {
@@ -96,25 +99,29 @@ impl ValueExpr for IndexExpr {
         if !flatten && indexes.is_empty() {
             // Fast path
             match identifier {
-                IdentifierExpr::Field(f) => CompiledValueExpr::new(move |ctx| {
-                    read_field_value(ctx, f.as_ref())
-                        .map(LhsValue::as_ref)
-                        .ok_or(ty)
-                }),
+                IdentifierExpr::Field(f) => {
+                    CompiledValueExpr::<C::ContextFamily>::new(move |ctx| {
+                        read_field_value(ctx, f.as_ref())
+                            .map(LhsValue::as_ref)
+                            .ok_or(ty)
+                    })
+                }
                 IdentifierExpr::FunctionCallExpr(call) => compiler.compile_function_call_expr(call),
             }
         } else if !flatten {
             // Average path
             match identifier {
-                IdentifierExpr::Field(f) => CompiledValueExpr::new(move |ctx| {
-                    read_field_value(ctx, f.as_ref())
-                        .and_then(|value| value.get_nested(&indexes))
-                        .map(LhsValue::as_ref)
-                        .ok_or(ty)
-                }),
+                IdentifierExpr::Field(f) => {
+                    CompiledValueExpr::<C::ContextFamily>::new(move |ctx| {
+                        read_field_value(ctx, f.as_ref())
+                            .and_then(|value| value.get_nested(&indexes))
+                            .map(LhsValue::as_ref)
+                            .ok_or(ty)
+                    })
+                }
                 IdentifierExpr::FunctionCallExpr(call) => {
                     let call = compiler.compile_function_call_expr(call);
-                    CompiledValueExpr::new(move |ctx| {
+                    CompiledValueExpr::<C::ContextFamily>::new(move |ctx| {
                         call.execute(ctx)
                             .ok()
                             .and_then(|val| val.extract_nested(&indexes))
@@ -126,18 +133,20 @@ impl ValueExpr for IndexExpr {
             let return_type = Type::Array(ty.into());
             // Slow path
             match identifier {
-                IdentifierExpr::Field(f) => CompiledValueExpr::new(move |ctx| {
-                    let mut iter = MapEachIterator::from_indexes(&indexes[..]);
-                    iter.reset(
-                        read_field_value(ctx, f.as_ref())
-                            .map(LhsValue::as_ref)
-                            .ok_or(return_type)?,
-                    );
-                    Ok(LhsValue::Array(Array::try_from_iter(ty, iter).unwrap()))
-                }),
+                IdentifierExpr::Field(f) => {
+                    CompiledValueExpr::<C::ContextFamily>::new(move |ctx| {
+                        let mut iter = MapEachIterator::from_indexes(&indexes[..]);
+                        iter.reset(
+                            read_field_value(ctx, f.as_ref())
+                                .map(LhsValue::as_ref)
+                                .ok_or(return_type)?,
+                        );
+                        Ok(LhsValue::Array(Array::try_from_iter(ty, iter).unwrap()))
+                    })
+                }
                 IdentifierExpr::FunctionCallExpr(call) => {
                     let call = compiler.compile_function_call_expr(call);
-                    CompiledValueExpr::new(move |ctx| {
+                    CompiledValueExpr::<C::ContextFamily>::new(move |ctx| {
                         let mut iter = MapEachIterator::from_indexes(&indexes[..]);
                         iter.reset(call.execute(ctx).map_err(|_| return_type)?);
                         Ok(LhsValue::Array(Array::try_from_iter(ty, iter).unwrap()))
@@ -159,9 +168,9 @@ fn simplify_indexes(indexes: Box<[FieldIndex]>) -> Box<[FieldIndex]> {
 }
 
 /// Interface used to implement comparison against a value.
-pub trait Compare<U>: Send + Sync + 'static {
+pub trait Compare<F: ContextFamily = ExecutionContextFamily<()>>: Send + Sync + 'static {
     /// Returns true if the value matches the comparison.
-    fn compare<'e>(&self, value: &LhsValue<'e>, ctx: &'e ExecutionContext<'e, U>) -> bool;
+    fn compare<'ctx, 'data>(&self, value: &LhsValue<'ctx>, ctx: &'ctx F::Context<'data>) -> bool;
 }
 
 impl IndexExpr {
@@ -169,8 +178,8 @@ impl IndexExpr {
         self,
         compiler: &mut C,
         default: bool,
-        comp: impl Compare<C::U>,
-    ) -> CompiledOneExpr<C::U> {
+        comp: impl Compare<C::ContextFamily>,
+    ) -> CompiledOneExpr<C::ContextFamily> {
         let Self {
             identifier,
             indexes,
@@ -180,7 +189,7 @@ impl IndexExpr {
             IdentifierExpr::FunctionCallExpr(call) => {
                 let call = compiler.compile_function_call_expr(call);
                 if indexes.is_empty() {
-                    CompiledOneExpr::new(move |ctx| {
+                    CompiledOneExpr::<C::ContextFamily>::new(move |ctx| {
                         call.execute(ctx).map_or(
                             default,
                             #[inline]
@@ -188,7 +197,7 @@ impl IndexExpr {
                         )
                     })
                 } else {
-                    CompiledOneExpr::new(move |ctx| {
+                    CompiledOneExpr::<C::ContextFamily>::new(move |ctx| {
                         ok_ref(&call.execute(ctx))
                             .and_then(|val| val.get_nested(&indexes))
                             .map_or(
@@ -201,13 +210,13 @@ impl IndexExpr {
             }
             IdentifierExpr::Field(f) => {
                 if indexes.is_empty() {
-                    CompiledOneExpr::new(move |ctx| {
+                    CompiledOneExpr::<C::ContextFamily>::new(move |ctx| {
                         read_field_value(ctx, f.as_ref())
                             .map(|value| comp.compare(value, ctx))
                             .unwrap_or(default)
                     })
                 } else {
-                    CompiledOneExpr::new(move |ctx| {
+                    CompiledOneExpr::<C::ContextFamily>::new(move |ctx| {
                         read_field_value(ctx, f.as_ref())
                             .and_then(|value| value.get_nested(&indexes))
                             .map_or(
@@ -224,8 +233,8 @@ impl IndexExpr {
     pub(crate) fn compile_vec_with<C: Compiler>(
         self,
         compiler: &mut C,
-        comp: impl Compare<C::U>,
-    ) -> CompiledVecExpr<C::U> {
+        comp: impl Compare<C::ContextFamily>,
+    ) -> CompiledVecExpr<C::ContextFamily> {
         let Self {
             identifier,
             indexes,
@@ -234,7 +243,7 @@ impl IndexExpr {
         match identifier {
             IdentifierExpr::FunctionCallExpr(call) => {
                 let call = compiler.compile_function_call_expr(call);
-                CompiledVecExpr::new(move |ctx| {
+                CompiledVecExpr::<C::ContextFamily>::new(move |ctx| {
                     let comp = &comp;
                     ok_ref(&call.execute(ctx))
                         .and_then(|val| val.get_nested(&indexes))
@@ -249,7 +258,7 @@ impl IndexExpr {
                         )
                 })
             }
-            IdentifierExpr::Field(f) => CompiledVecExpr::new(move |ctx| {
+            IdentifierExpr::Field(f) => CompiledVecExpr::<C::ContextFamily>::new(move |ctx| {
                 let comp = &comp;
                 read_field_value(ctx, f.as_ref())
                     .and_then(|value| value.get_nested(&indexes))
@@ -269,14 +278,14 @@ impl IndexExpr {
     pub(crate) fn compile_iter_with<C: Compiler>(
         self,
         compiler: &mut C,
-        comp: impl Compare<C::U>,
-    ) -> CompiledVecExpr<C::U> {
+        comp: impl Compare<C::ContextFamily>,
+    ) -> CompiledVecExpr<C::ContextFamily> {
         let Self {
             identifier,
             indexes,
         } = self;
         match identifier {
-            IdentifierExpr::Field(f) => CompiledVecExpr::new(move |ctx| {
+            IdentifierExpr::Field(f) => CompiledVecExpr::<C::ContextFamily>::new(move |ctx| {
                 let mut iter = MapEachIterator::from_indexes(&indexes[..]);
                 match read_field_value(ctx, f.as_ref()) {
                     Some(value) => iter.reset(value.as_ref()),
@@ -286,7 +295,7 @@ impl IndexExpr {
             }),
             IdentifierExpr::FunctionCallExpr(call) => {
                 let call = compiler.compile_function_call_expr(call);
-                CompiledVecExpr::new(move |ctx| {
+                CompiledVecExpr::<C::ContextFamily>::new(move |ctx| {
                     let mut iter = MapEachIterator::from_indexes(&indexes[..]);
                     match call.execute(ctx) {
                         Ok(val) => {
@@ -309,8 +318,8 @@ impl IndexExpr {
         self,
         compiler: &mut C,
         default: bool,
-        comp: impl Compare<C::U>,
-    ) -> CompiledExpr<C::U> {
+        comp: impl Compare<C::ContextFamily>,
+    ) -> CompiledExpr<C::ContextFamily> {
         match self.map_each_count() {
             0 => CompiledExpr::One(self.compile_one_with(compiler, default, comp)),
             1 if self.indexes.last() == Some(&FieldIndex::MapEach) => {
@@ -565,9 +574,9 @@ mod tests {
     use super::*;
     use crate::ast::field_expr::IdentifierExpr;
     use crate::{
-        Array, FieldIndex, FilterParser, FunctionArgs, FunctionCallArgExpr, FunctionCallExpr,
-        Scheme, SchemeBuilder, SimpleFunctionArgKind, SimpleFunctionDefinition, SimpleFunctionImpl,
-        SimpleFunctionParam,
+        Array, ExecutionContext, FieldIndex, FilterParser, FunctionArgs, FunctionCallArgExpr,
+        FunctionCallExpr, Scheme, SchemeBuilder, SimpleFunctionArgKind, SimpleFunctionDefinition,
+        SimpleFunctionImpl, SimpleFunctionParam,
     };
     use std::sync::LazyLock;
 

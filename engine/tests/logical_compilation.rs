@@ -18,7 +18,7 @@ struct RecordingCompiler {
 }
 
 impl Compiler for RecordingCompiler {
-    type U = ();
+    type ContextFamily = wirefilter::ExecutionContextFamily<()>;
 
     fn compile_comparison_expr(&mut self, _: ComparisonExpr) -> CompiledExpr {
         let index = self.child_sizes.len();

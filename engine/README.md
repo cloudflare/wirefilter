@@ -61,6 +61,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+## Application-defined contexts
+
+`ExecutionContextReader` exposes the scheme, borrowed `LhsValue` fields, list matchers,
+and user data used during evaluation. `ContextFamily` identifies the context type
+for each request-data lifetime, so filters can be compiled once and evaluated
+against successive borrowed requests with static dispatch.
+
+Use `DefaultCompiler::<MyContextFamily>::new_with_context()` when compiling
+for an application context. Filters and compilers take only this context family;
+its `UserData` associated type identifies the user data. `ExecutionContextFamily<()>`
+is the default, and `ExecutionContextFamily<MyUserData>` selects
+`ExecutionContext` with application user data.
+
+See the [API documentation and complete borrowed-context example](src/execution_context.rs).
+
 ## Fuzzing
 
 There are fuzz tests in the fuzz directory.
