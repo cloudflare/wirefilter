@@ -54,7 +54,10 @@ impl ValueExpr for FunctionCallArgExpr {
         }
     }
 
-    fn compile_with_compiler<C: Compiler>(self, compiler: &mut C) -> CompiledValueExpr<C::U> {
+    fn compile_with_compiler<C: Compiler>(
+        self,
+        compiler: &mut C,
+    ) -> CompiledValueExpr<C::ContextFamily> {
         match self {
             FunctionCallArgExpr::IndexExpr(index_expr) => compiler.compile_index_expr(index_expr),
             FunctionCallArgExpr::Literal(literal) => {
@@ -283,7 +286,10 @@ impl ValueExpr for FunctionCallExpr {
         visitor.visit_function(&self.function)
     }
 
-    fn compile_with_compiler<C: Compiler>(self, compiler: &mut C) -> CompiledValueExpr<C::U> {
+    fn compile_with_compiler<C: Compiler>(
+        self,
+        compiler: &mut C,
+    ) -> CompiledValueExpr<C::ContextFamily> {
         let return_type = self.return_type();
 
         let Self {

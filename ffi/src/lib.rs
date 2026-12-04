@@ -198,7 +198,7 @@ wrap_type!(FilterAst);
 
 #[derive(Debug)]
 #[repr(Rust)]
-pub struct Filter(wirefilter::Filter<()>);
+pub struct Filter(wirefilter::Filter);
 
 wrap_type!(Filter);
 

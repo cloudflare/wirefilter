@@ -2,8 +2,10 @@ use super::Expr;
 use super::function_expr::FunctionCallExpr;
 use super::parse::FilterParser;
 use super::visitor::{Visitor, VisitorMut};
+use crate::Scheme;
 use crate::ast::index_expr::{Compare, IndexExpr};
 use crate::compiler::Compiler;
+use crate::execution_context::{ContextFamily, ExecutionContextReader};
 use crate::filter::{CompiledExpr, CompiledOneExpr, CompiledVecExpr};
 use crate::lex::{Lex, LexErrorKind, LexResult, LexWith, expect, skip_space, span};
 use crate::lhs_types::TypedArray;
@@ -15,7 +17,6 @@ use crate::strict_partial_ord::StrictPartialOrd;
 use crate::types::{
     ExpectedTypeList, GetType, LhsValue, LiteralSet, LiteralValue, Type, TypeMismatchError,
 };
-use crate::{ExecutionContext, Scheme};
 use serde::{Serialize, Serializer};
 use sliceslice::MemchrSearcher;
 use std::cmp::Ordering;
@@ -710,16 +711,16 @@ macro_rules! cast_value {
     };
 }
 
-impl<U> Compare<U> for CompiledWildcard {
+impl<F: ContextFamily> Compare<F> for CompiledWildcard {
     #[inline]
-    fn compare<'e>(&self, value: &LhsValue<'e>, _: &'e ExecutionContext<'e, U>) -> bool {
+    fn compare<'ctx, 'data>(&self, value: &LhsValue<'ctx>, _: &'ctx F::Context<'data>) -> bool {
         self.is_match(cast_value!(value, Bytes))
     }
 }
 
-impl<const STRICT: bool, U> Compare<U> for Wildcard<STRICT> {
+impl<const STRICT: bool, F: ContextFamily> Compare<F> for Wildcard<STRICT> {
     #[inline]
-    fn compare<'e>(&self, value: &LhsValue<'e>, _: &'e ExecutionContext<'e, U>) -> bool {
+    fn compare<'ctx, 'data>(&self, value: &LhsValue<'ctx>, _: &'ctx F::Context<'data>) -> bool {
         self.is_match(cast_value!(value, Bytes))
     }
 }
@@ -731,7 +732,7 @@ fn compile_dynamic_comparison<C, F>(
     missing_one_default: bool,
     missing_both_default: bool,
     compiler: &mut C,
-) -> CompiledExpr<C::U>
+) -> CompiledExpr<C::ContextFamily>
 where
     C: Compiler,
     F: for<'l, 'r> Fn(&LhsValue<'l>, &LhsValue<'r>) -> bool + Copy + Send + Sync + 'static,
@@ -789,7 +790,10 @@ impl Expr for ComparisonExpr {
         }
     }
 
-    fn compile_with_compiler<C: Compiler>(self, compiler: &mut C) -> CompiledExpr<C::U> {
+    fn compile_with_compiler<C: Compiler>(
+        self,
+        compiler: &mut C,
+    ) -> CompiledExpr<C::ContextFamily> {
         let lhs = self.lhs;
         let nil_not_equal_behavior = lhs.identifier.scheme().nil_not_equal_behavior();
 
@@ -797,12 +801,12 @@ impl Expr for ComparisonExpr {
             ComparisonOpExpr::IsTrue => {
                 struct IsTrue;
 
-                impl<U> Compare<U> for IsTrue {
+                impl<F: ContextFamily> Compare<F> for IsTrue {
                     #[inline]
-                    fn compare<'e>(
+                    fn compare<'ctx, 'data>(
                         &self,
-                        value: &LhsValue<'e>,
-                        _: &'e ExecutionContext<'e, U>,
+                        value: &LhsValue<'ctx>,
+                        _: &'ctx F::Context<'data>,
                     ) -> bool {
                         *cast_value!(value, Bool)
                     }
@@ -878,9 +882,9 @@ impl Expr for ComparisonExpr {
                             LiteralValue::Bytes(bytes) => {
                                 struct BytesOp(Box<[u8]>);
 
-                                impl<U> Compare<U> for BytesOp {
+                                impl<F: ContextFamily> Compare<F> for BytesOp {
                                     #[inline]
-                                    fn compare<'e>(&self, value: &LhsValue<'e>, _: &'e ExecutionContext<'e, U>) -> bool {
+                                    fn compare<'ctx, 'data>(&self, value: &LhsValue<'ctx>, _: &'ctx F::Context<'data>) -> bool {
                                         cast_value!(value, Bytes).as_ref() $op self.0.as_ref()
                                     }
                                 }
@@ -890,9 +894,9 @@ impl Expr for ComparisonExpr {
                             LiteralValue::Int(int) => {
                                 struct IntOp(i64);
 
-                                impl<U> Compare<U> for IntOp {
+                                impl<F: ContextFamily> Compare<F> for IntOp {
                                     #[inline]
-                                    fn compare<'e>(&self, value: &LhsValue<'e>, _: &'e ExecutionContext<'e, U>) -> bool {
+                                    fn compare<'ctx, 'data>(&self, value: &LhsValue<'ctx>, _: &'ctx F::Context<'data>) -> bool {
                                         *cast_value!(value, Int) $op self.0
                                     }
                                 }
@@ -905,9 +909,9 @@ impl Expr for ComparisonExpr {
                                     ip: IpAddr,
                                 }
 
-                                impl<U> Compare<U> for IpOp {
+                                impl<F: ContextFamily> Compare<F> for IpOp {
                                     #[inline]
-                                    fn compare<'e>(&self, value: &LhsValue<'e>, _: &'e ExecutionContext<'e, U>) -> bool {
+                                    fn compare<'ctx, 'data>(&self, value: &LhsValue<'ctx>, _: &'ctx F::Context<'data>) -> bool {
                                         self.op.matches_opt(cast_value!(value, Ip).strict_partial_cmp(&self.ip))
                                     }
                                 }
@@ -948,12 +952,12 @@ impl Expr for ComparisonExpr {
 
                 struct BitwiseAnd(i64);
 
-                impl<U> Compare<U> for BitwiseAnd {
+                impl<F: ContextFamily> Compare<F> for BitwiseAnd {
                     #[inline]
-                    fn compare<'e>(
+                    fn compare<'ctx, 'data>(
                         &self,
-                        value: &LhsValue<'e>,
-                        _: &'e ExecutionContext<'e, U>,
+                        value: &LhsValue<'ctx>,
+                        _: &'ctx F::Context<'data>,
                     ) -> bool {
                         cast_value!(value, Int) & self.0 != 0
                     }
@@ -982,12 +986,12 @@ impl Expr for ComparisonExpr {
 
                     struct ArraySearcher<const N: usize>(Avx2Searcher<[u8; N]>);
 
-                    impl<const N: usize, U> Compare<U> for ArraySearcher<N> {
+                    impl<const N: usize, F: ContextFamily> Compare<F> for ArraySearcher<N> {
                         #[inline]
-                        fn compare<'e>(
+                        fn compare<'ctx, 'data>(
                             &self,
-                            value: &LhsValue<'e>,
-                            _: &'e ExecutionContext<'e, U>,
+                            value: &LhsValue<'ctx>,
+                            _: &'ctx F::Context<'data>,
                         ) -> bool {
                             unsafe { self.0.search_in(cast_value!(value, Bytes)) }
                         }
@@ -995,12 +999,12 @@ impl Expr for ComparisonExpr {
 
                     struct BoxSearcher(Avx2Searcher<Box<[u8]>>);
 
-                    impl<U> Compare<U> for BoxSearcher {
+                    impl<F: ContextFamily> Compare<F> for BoxSearcher {
                         #[inline]
-                        fn compare<'e>(
+                        fn compare<'ctx, 'data>(
                             &self,
-                            value: &LhsValue<'e>,
-                            _: &'e ExecutionContext<'e, U>,
+                            value: &LhsValue<'ctx>,
+                            _: &'ctx F::Context<'data>,
                         ) -> bool {
                             unsafe { self.0.search_in(cast_value!(value, Bytes)) }
                         }
@@ -1086,12 +1090,12 @@ impl Expr for ComparisonExpr {
 
                     struct WasmSearcher(Wasm32Searcher<Box<[u8]>>);
 
-                    impl<U> Compare<U> for WasmSearcher {
+                    impl<F: ContextFamily> Compare<F> for WasmSearcher {
                         #[inline]
-                        fn compare<'e>(
+                        fn compare<'ctx, 'data>(
                             &self,
-                            value: &LhsValue<'e>,
-                            _: &'e ExecutionContext<'e, U>,
+                            value: &LhsValue<'ctx>,
+                            _: &'ctx F::Context<'data>,
                         ) -> bool {
                             unsafe { self.0.search_in(cast_value!(value, Bytes)) }
                         }
@@ -1133,12 +1137,12 @@ impl Expr for ComparisonExpr {
                         v6: RangeSet<Ipv6Addr>,
                     }
 
-                    impl<U> Compare<U> for OneOfIp {
+                    impl<F: ContextFamily> Compare<F> for OneOfIp {
                         #[inline]
-                        fn compare<'e>(
+                        fn compare<'ctx, 'data>(
                             &self,
-                            value: &LhsValue<'e>,
-                            _: &'e ExecutionContext<'e, U>,
+                            value: &LhsValue<'ctx>,
+                            _: &'ctx F::Context<'data>,
                         ) -> bool {
                             match cast_value!(value, Ip) {
                                 IpAddr::V4(addr) => self.v4.contains(addr),
@@ -1154,12 +1158,12 @@ impl Expr for ComparisonExpr {
 
                     struct OneOfInt(RangeSet<i64>);
 
-                    impl<U> Compare<U> for OneOfInt {
+                    impl<F: ContextFamily> Compare<F> for OneOfInt {
                         #[inline]
-                        fn compare<'e>(
+                        fn compare<'ctx, 'data>(
                             &self,
-                            value: &LhsValue<'e>,
-                            _: &'e ExecutionContext<'e, U>,
+                            value: &LhsValue<'ctx>,
+                            _: &'ctx F::Context<'data>,
                         ) -> bool {
                             self.0.contains(cast_value!(value, Int))
                         }
@@ -1172,12 +1176,12 @@ impl Expr for ComparisonExpr {
 
                     struct Contains(BTreeSet<Box<[u8]>>);
 
-                    impl<U> Compare<U> for Contains {
+                    impl<F: ContextFamily> Compare<F> for Contains {
                         #[inline]
-                        fn compare<'e>(
+                        fn compare<'ctx, 'data>(
                             &self,
-                            value: &LhsValue<'e>,
-                            _: &'e ExecutionContext<'e, U>,
+                            value: &LhsValue<'ctx>,
+                            _: &'ctx F::Context<'data>,
                         ) -> bool {
                             self.0.contains(cast_value!(value, Bytes).as_ref())
                         }
@@ -1198,12 +1202,12 @@ impl Expr for ComparisonExpr {
                     list: List,
                 }
 
-                impl<U> Compare<U> for InList {
+                impl<F: ContextFamily> Compare<F> for InList {
                     #[inline]
-                    fn compare<'e>(
+                    fn compare<'ctx, 'data>(
                         &self,
-                        value: &LhsValue<'e>,
-                        ctx: &'e ExecutionContext<'e, U>,
+                        value: &LhsValue<'ctx>,
+                        ctx: &'ctx F::Context<'data>,
                     ) -> bool {
                         ctx.get_list_matcher_unchecked(&self.list)
                             .match_value(self.name.as_str(), value)
