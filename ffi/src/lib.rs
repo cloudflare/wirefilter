@@ -285,6 +285,16 @@ macro_rules! to_str {
     };
 }
 
+fn slice_or_empty<'a>(ptr: *const u8, len: usize) -> Option<&'a [u8]> {
+    if len == 0 {
+        Some(&[])
+    } else if ptr.is_null() {
+        None
+    } else {
+        Some(unsafe { std::slice::from_raw_parts(ptr, len) })
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn wirefilter_add_type_field_to_scheme(
     builder: &mut SchemeBuilder,
@@ -520,11 +530,24 @@ pub extern "C" fn wirefilter_deserialize_json_to_execution_context(
     json_ptr: *const u8,
     json_len: usize,
 ) -> bool {
-    assert!(!json_ptr.is_null());
-    let json = unsafe { std::slice::from_raw_parts(json_ptr, json_len) };
-    let mut deserializer = serde_json::Deserializer::from_reader(json);
-    match exec_context.deserialize(&mut deserializer) {
-        Ok(_) => true,
+    match catch_panic(std::panic::AssertUnwindSafe(|| {
+        let json = match slice_or_empty(json_ptr, json_len) {
+            Some(json) => json,
+            None => {
+                write_last_error!("null JSON pointer");
+                return false;
+            }
+        };
+        let mut deserializer = serde_json::Deserializer::from_reader(json);
+        match exec_context.deserialize(&mut deserializer) {
+            Ok(_) => true,
+            Err(err) => {
+                write_last_error!("{}", err);
+                false
+            }
+        }
+    })) {
+        Ok(ok) => ok,
         Err(err) => {
             write_last_error!("{}", err);
             false
@@ -545,24 +568,38 @@ pub extern "C" fn wirefilter_add_json_value_to_execution_context(
     json_ptr: *const u8,
     json_len: usize,
 ) -> bool {
-    let name = to_str!(name_ptr, name_len);
-    let json = unsafe { std::slice::from_raw_parts(json_ptr, json_len) };
-    let ty = match exec_context.scheme().get_field(name) {
-        Ok(field) => field.get_type(),
-        Err(err) => {
-            write_last_error!("{}", err);
-            return false;
+    match catch_panic(std::panic::AssertUnwindSafe(|| {
+        let name = to_str!(name_ptr, name_len);
+        let json = match slice_or_empty(json_ptr, json_len) {
+            Some(json) => json,
+            None => {
+                write_last_error!("null JSON pointer");
+                return false;
+            }
+        };
+        let ty = match exec_context.scheme().get_field(name) {
+            Ok(field) => field.get_type(),
+            Err(err) => {
+                write_last_error!("{}", err);
+                return false;
+            }
+        };
+        let value = match ty.deserialize_value(&mut serde_json::Deserializer::from_reader(json)) {
+            Ok(value) => value,
+            Err(err) => {
+                write_last_error!("{}", err);
+                return false;
+            }
+        };
+        match exec_context.set_field_value_from_name(name, value) {
+            Ok(_) => true,
+            Err(err) => {
+                write_last_error!("{}", err);
+                false
+            }
         }
-    };
-    let value = match ty.deserialize_value(&mut serde_json::Deserializer::from_reader(json)) {
-        Ok(value) => value,
-        Err(err) => {
-            write_last_error!("{}", err);
-            return false;
-        }
-    };
-    match exec_context.set_field_value_from_name(name, value) {
-        Ok(_) => true,
+    })) {
+        Ok(ok) => ok,
         Err(err) => {
             write_last_error!("{}", err);
             false
@@ -589,10 +626,23 @@ pub extern "C" fn wirefilter_add_bytes_value_to_execution_context(
     value_ptr: *const u8,
     value_len: usize,
 ) -> bool {
-    let name = to_str!(name_ptr, name_len);
-    assert!(!value_ptr.is_null());
-    let value = unsafe { std::slice::from_raw_parts(value_ptr, value_len) };
-    exec_context.set_field_value_from_name(name, value).is_ok()
+    match catch_panic(std::panic::AssertUnwindSafe(|| {
+        let name = to_str!(name_ptr, name_len);
+        let value = match slice_or_empty(value_ptr, value_len) {
+            Some(value) => value,
+            None => {
+                write_last_error!("null value pointer");
+                return false;
+            }
+        };
+        exec_context.set_field_value_from_name(name, value).is_ok()
+    })) {
+        Ok(ok) => ok,
+        Err(err) => {
+            write_last_error!("{}", err);
+            false
+        }
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -600,12 +650,24 @@ pub extern "C" fn wirefilter_add_ipv6_value_to_execution_context(
     exec_context: &mut ExecutionContext<'_>,
     name_ptr: *const c_char,
     name_len: usize,
-    value: &[u8; 16],
+    value: *const [u8; 16],
 ) -> bool {
-    let name = to_str!(name_ptr, name_len);
-    exec_context
-        .set_field_value_from_name(name, IpAddr::from(*value))
-        .is_ok()
+    match catch_panic(std::panic::AssertUnwindSafe(|| {
+        let name = to_str!(name_ptr, name_len);
+        if value.is_null() {
+            write_last_error!("null IPv6 value pointer");
+            return false;
+        }
+        exec_context
+            .set_field_value_from_name(name, IpAddr::from(unsafe { *value }))
+            .is_ok()
+    })) {
+        Ok(ok) => ok,
+        Err(err) => {
+            write_last_error!("{}", err);
+            false
+        }
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -613,12 +675,24 @@ pub extern "C" fn wirefilter_add_ipv4_value_to_execution_context(
     exec_context: &mut ExecutionContext<'_>,
     name_ptr: *const c_char,
     name_len: usize,
-    value: &[u8; 4],
+    value: *const [u8; 4],
 ) -> bool {
-    let name = to_str!(name_ptr, name_len);
-    exec_context
-        .set_field_value_from_name(name, IpAddr::from(*value))
-        .is_ok()
+    match catch_panic(std::panic::AssertUnwindSafe(|| {
+        let name = to_str!(name_ptr, name_len);
+        if value.is_null() {
+            write_last_error!("null IPv4 value pointer");
+            return false;
+        }
+        exec_context
+            .set_field_value_from_name(name, IpAddr::from(unsafe { *value }))
+            .is_ok()
+    })) {
+        Ok(ok) => ok,
+        Err(err) => {
+            write_last_error!("{}", err);
+            false
+        }
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -1331,5 +1405,88 @@ mod ffi_test {
             Type::from(cty),
             Type::Map(Type::Array(Type::Bytes.into()).into())
         );
+    }
+
+    #[test]
+    fn reject_null_value_pointers() {
+        let scheme = create_scheme();
+        let mut exec_context = wirefilter_create_execution_context(&scheme);
+
+        let field = "ip1";
+        assert!(!wirefilter_add_ipv4_value_to_execution_context(
+            &mut exec_context,
+            field.as_ptr().cast(),
+            field.len(),
+            std::ptr::null(),
+        ));
+        assert!(!wirefilter_get_last_error().is_null());
+
+        let field = "ip2";
+        assert!(!wirefilter_add_ipv6_value_to_execution_context(
+            &mut exec_context,
+            field.as_ptr().cast(),
+            field.len(),
+            std::ptr::null(),
+        ));
+        assert!(!wirefilter_get_last_error().is_null());
+
+        let field = "str1";
+        assert!(!wirefilter_add_bytes_value_to_execution_context(
+            &mut exec_context,
+            field.as_ptr().cast(),
+            field.len(),
+            std::ptr::null(),
+            3,
+        ));
+        assert!(!wirefilter_get_last_error().is_null());
+        assert!(wirefilter_add_bytes_value_to_execution_context(
+            &mut exec_context,
+            field.as_ptr().cast(),
+            field.len(),
+            std::ptr::null(),
+            0,
+        ));
+
+        let field = "map1";
+        assert!(!wirefilter_add_json_value_to_execution_context(
+            &mut exec_context,
+            field.as_ptr().cast(),
+            field.len(),
+            std::ptr::null(),
+            2,
+        ));
+        assert!(!wirefilter_get_last_error().is_null());
+        assert!(!wirefilter_add_json_value_to_execution_context(
+            &mut exec_context,
+            field.as_ptr().cast(),
+            field.len(),
+            std::ptr::null(),
+            0,
+        ));
+        assert!(!wirefilter_get_last_error().is_null());
+
+        assert!(!wirefilter_deserialize_json_to_execution_context(
+            &mut exec_context,
+            std::ptr::null(),
+            5,
+        ));
+        assert!(!wirefilter_get_last_error().is_null());
+        assert!(!wirefilter_deserialize_json_to_execution_context(
+            &mut exec_context,
+            std::ptr::null(),
+            0,
+        ));
+        assert!(!wirefilter_get_last_error().is_null());
+
+        let field = "ip1";
+        assert!(wirefilter_add_ipv4_value_to_execution_context(
+            &mut exec_context,
+            field.as_ptr().cast(),
+            field.len(),
+            &[127, 0, 0, 1],
+        ));
+
+        wirefilter_free_execution_context(exec_context);
+        wirefilter_free_scheme(scheme);
     }
 }
