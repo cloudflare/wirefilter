@@ -14,6 +14,7 @@ use crate::filter::{CompiledExpr, CompiledValueExpr, Filter, FilterValue};
 use crate::lex::{LexErrorKind, LexResult, LexWith};
 use crate::scheme::{Scheme, UnknownFieldError};
 use crate::types::{GetType, LhsValue, Type, TypeMismatchError};
+use crate::variables::VariableScheme;
 use serde::Serialize;
 use std::fmt::{self, Debug};
 
@@ -65,7 +66,8 @@ pub trait ValueExpr:
 pub struct FilterAst {
     #[serde(skip)]
     scheme: Scheme,
-
+    #[serde(skip)]
+    variable_scheme: Option<VariableScheme>,
     op: LogicalExpr,
 }
 
@@ -90,13 +92,14 @@ impl<'i, 's> LexWith<'i, &FilterParser<'s>> for FilterAst {
         // LogicalExpr, must evaluate to type [`Bool`].
         let ty = op.get_type();
         match ty {
-            Type::Bool => Ok((
-                FilterAst {
+            Type::Bool => {
+                let ast = FilterAst {
                     scheme: parser.scheme.clone(),
+                    variable_scheme: parser.variables.clone(),
                     op,
-                },
-                input,
-            )),
+                };
+                Ok((ast, input))
+            }
             _ => Err((
                 LexErrorKind::TypeMismatch(TypeMismatchError {
                     expected: Type::Bool.into(),
@@ -113,6 +116,12 @@ impl FilterAst {
     #[inline]
     pub fn scheme(&self) -> &Scheme {
         &self.scheme
+    }
+
+    /// Returns the variable scheme registered with the parser, if any.
+    #[inline]
+    pub fn variable_scheme(&self) -> Option<&VariableScheme> {
+        self.variable_scheme.as_ref()
     }
 
     /// Returns the associated expression.
@@ -156,7 +165,7 @@ impl FilterAst {
     /// Compiles a [`FilterAst`] into a [`Filter`] using a specific [`Compiler`].
     pub fn compile_with_compiler<C: Compiler>(self, compiler: &mut C) -> Filter<C::ContextFamily> {
         match compiler.compile_logical_expr(self.op) {
-            CompiledExpr::One(one) => Filter::new(one, self.scheme),
+            CompiledExpr::One(one) => Filter::new(one, self.scheme, self.variable_scheme),
             CompiledExpr::Vec(_) => unreachable!(),
         }
     }
@@ -262,7 +271,8 @@ impl GetType for FilterValueExpr {
 pub struct FilterValueAst {
     #[serde(skip)]
     scheme: Scheme,
-
+    #[serde(skip)]
+    variable_scheme: Option<VariableScheme>,
     op: FilterValueExpr,
 }
 
@@ -286,13 +296,12 @@ impl<'i, 's> LexWith<'i, &FilterParser<'s>> for FilterValueAst {
                 input,
             ))
         } else {
-            Ok((
-                FilterValueAst {
-                    scheme: parser.scheme().clone(),
-                    op,
-                },
-                rest,
-            ))
+            let ast = FilterValueAst {
+                scheme: parser.scheme().clone(),
+                variable_scheme: parser.variables.clone(),
+                op,
+            };
+            Ok((ast, rest))
         }
     }
 }
@@ -302,6 +311,12 @@ impl FilterValueAst {
     #[inline]
     pub fn scheme(&self) -> &Scheme {
         &self.scheme
+    }
+
+    /// Returns the variable scheme registered with the parser, if any.
+    #[inline]
+    pub fn variable_scheme(&self) -> Option<&VariableScheme> {
+        self.variable_scheme.as_ref()
     }
 
     /// Returns the associated expression.
@@ -347,7 +362,11 @@ impl FilterValueAst {
         self,
         compiler: &mut C,
     ) -> FilterValue<C::ContextFamily> {
-        FilterValue::new(compiler.compile_value_expr(self.op), self.scheme)
+        FilterValue::new(
+            compiler.compile_value_expr(self.op),
+            self.scheme,
+            self.variable_scheme,
+        )
     }
 
     /// Compiles a [`FilterValueAst`] into a [`FilterValue`] using the [`DefaultCompiler`].

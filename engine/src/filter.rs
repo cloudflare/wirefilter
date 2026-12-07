@@ -8,6 +8,7 @@
 use crate::lhs_types::TypedArray;
 use crate::scheme::{Scheme, SchemeMismatchError};
 use crate::types::{LhsValue, Type};
+use crate::variables::VariableScheme;
 use crate::{ContextFamily, ExecutionContextFamily, ExecutionContextReader};
 use std::fmt;
 
@@ -200,6 +201,16 @@ impl<F: ContextFamily> CompiledValueExpr<F> {
 pub struct Filter<F: ContextFamily = ExecutionContextFamily<()>> {
     root_expr: CompiledOneExpr<F>,
     scheme: Scheme,
+    variable_scheme: Option<VariableScheme>,
+}
+
+#[inline]
+fn schemes_match<C: ExecutionContextReader>(
+    scheme: &Scheme,
+    variable_scheme: Option<&VariableScheme>,
+    ctx: &C,
+) -> bool {
+    ctx.scheme() == scheme && ctx.variable_scheme() == variable_scheme
 }
 
 impl<F: ContextFamily> std::fmt::Debug for Filter<F> {
@@ -207,25 +218,42 @@ impl<F: ContextFamily> std::fmt::Debug for Filter<F> {
         f.debug_struct("Filter")
             .field("root", &self.root_expr)
             .field("scheme", &self.scheme)
+            .field("variable_scheme", &self.variable_scheme)
             .finish()
     }
 }
 
 impl<F: ContextFamily> Filter<F> {
     /// Creates a compiled expression IR from a generic closure.
-    pub(crate) fn new(root_expr: CompiledOneExpr<F>, scheme: Scheme) -> Self {
-        Filter { root_expr, scheme }
+    pub(crate) fn new(
+        root_expr: CompiledOneExpr<F>,
+        scheme: Scheme,
+        variable_scheme: Option<VariableScheme>,
+    ) -> Self {
+        Filter {
+            root_expr,
+            scheme,
+            variable_scheme,
+        }
+    }
+
+    /// Returns the variable scheme registered when the filter was parsed, if any.
+    #[inline]
+    pub fn variable_scheme(&self) -> Option<&VariableScheme> {
+        self.variable_scheme.as_ref()
     }
 
     /// Executes a compiled filter expression against a provided context with values.
+    /// Requires the context to have the same variable scheme. An unassigned
+    /// variable panics only if the expression reads it.
     pub fn execute<'ctx, 'data>(
         &self,
         ctx: &'ctx F::Context<'data>,
     ) -> Result<bool, SchemeMismatchError> {
-        if ctx.scheme() == &self.scheme {
-            Ok(self.root_expr.execute(ctx))
-        } else {
+        if !schemes_match(&self.scheme, self.variable_scheme.as_ref(), ctx) {
             Err(SchemeMismatchError)
+        } else {
+            Ok(self.root_expr.execute(ctx))
         }
     }
 }
@@ -234,23 +262,40 @@ impl<F: ContextFamily> Filter<F> {
 pub struct FilterValue<F: ContextFamily = ExecutionContextFamily<()>> {
     root_expr: CompiledValueExpr<F>,
     scheme: Scheme,
+    variable_scheme: Option<VariableScheme>,
 }
 
 impl<F: ContextFamily> FilterValue<F> {
     /// Creates a compiled expression IR from a generic closure.
-    pub(crate) fn new(root_expr: CompiledValueExpr<F>, scheme: Scheme) -> Self {
-        FilterValue { root_expr, scheme }
+    pub(crate) fn new(
+        root_expr: CompiledValueExpr<F>,
+        scheme: Scheme,
+        variable_scheme: Option<VariableScheme>,
+    ) -> Self {
+        FilterValue {
+            root_expr,
+            scheme,
+            variable_scheme,
+        }
+    }
+
+    /// Returns the variable scheme registered when the value was parsed, if any.
+    #[inline]
+    pub fn variable_scheme(&self) -> Option<&VariableScheme> {
+        self.variable_scheme.as_ref()
     }
 
     /// Executes a compiled value expression against a provided context with values.
+    /// Requires the context to have the same variable scheme. An unassigned
+    /// variable panics only if the expression reads it.
     pub fn execute<'ctx, 'data>(
         &self,
         ctx: &'ctx F::Context<'data>,
     ) -> Result<Result<LhsValue<'ctx>, Type>, SchemeMismatchError> {
-        if ctx.scheme() == &self.scheme {
-            Ok(self.root_expr.execute(ctx))
-        } else {
+        if !schemes_match(&self.scheme, self.variable_scheme.as_ref(), ctx) {
             Err(SchemeMismatchError)
+        } else {
+            Ok(self.root_expr.execute(ctx))
         }
     }
 }

@@ -1,4 +1,5 @@
 use super::{FilterAst, FilterValueAst};
+use crate::VariableScheme;
 use crate::lex::{LexErrorKind, LexResult, LexWith, complete};
 use crate::scheme::Scheme;
 use std::cmp::{max, min};
@@ -29,6 +30,11 @@ pub struct ParseError<'i> {
 impl Error for ParseError<'_> {}
 
 impl<'i> ParseError<'i> {
+    /// Returns whether parsing failed on an undeclared variable reference.
+    pub fn is_unknown_variable(&self) -> bool {
+        matches!(self.kind, LexErrorKind::UnknownVariable)
+    }
+
     /// Create a new ParseError for the input, LexErrorKind and span in the
     /// input.
     pub fn new(mut input: &'i str, (kind, span): (LexErrorKind, &'i str)) -> Self {
@@ -134,6 +140,7 @@ impl Default for ParserSettings {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FilterParser<'s> {
     pub(crate) scheme: &'s Scheme,
+    pub(crate) variables: Option<VariableScheme>,
     pub(crate) settings: ParserSettings,
     current_nesting_depth: u16,
 }
@@ -144,6 +151,7 @@ impl<'s> FilterParser<'s> {
     pub fn new(scheme: &'s Scheme) -> Self {
         Self {
             scheme,
+            variables: None,
             settings: ParserSettings::default(),
             current_nesting_depth: 0,
         }
@@ -154,6 +162,7 @@ impl<'s> FilterParser<'s> {
     pub fn with_settings(scheme: &'s Scheme, settings: ParserSettings) -> Self {
         Self {
             scheme,
+            variables: None,
             settings,
             current_nesting_depth: 0,
         }
@@ -163,6 +172,31 @@ impl<'s> FilterParser<'s> {
     #[inline]
     pub fn scheme(&self) -> &'s Scheme {
         self.scheme
+    }
+
+    /// Creates a parser with a variable scheme.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the variables belong to a different Wirefilter scheme.
+    pub fn with_variables(scheme: &'s Scheme, variables: &VariableScheme) -> Self {
+        assert_eq!(scheme, variables.scheme());
+        Self {
+            scheme,
+            variables: Some(variables.clone()),
+            settings: ParserSettings::default(),
+            current_nesting_depth: 0,
+        }
+    }
+
+    /// Registers a variable scheme on this parser.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the variables belong to a different Wirefilter scheme.
+    pub fn set_variables(&mut self, variables: &VariableScheme) {
+        assert_eq!(self.scheme, variables.scheme());
+        self.variables = Some(variables.clone());
     }
 
     #[inline]

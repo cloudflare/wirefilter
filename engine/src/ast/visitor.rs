@@ -3,7 +3,7 @@ use super::function_expr::{FunctionCallArgExpr, FunctionCallExpr};
 use super::index_expr::IndexExpr;
 use super::logical_expr::LogicalExpr;
 use super::{Expr, ValueExpr};
-use crate::{Field, FieldRef, Function};
+use crate::{Field, FieldRef, Function, Variable};
 
 /// Trait used to immutably visit all nodes in the AST.
 pub trait Visitor<'a>: Sized {
@@ -74,6 +74,10 @@ pub trait Visitor<'a>: Sized {
     /// Visit [`Function`] node.
     #[inline]
     fn visit_function(&mut self, _: &'a Function) {}
+
+    /// Visit a variable reference.
+    #[inline]
+    fn visit_variable(&mut self, _: &'a Variable) {}
 
     // TODO: add visitor methods for literals?
 }
@@ -151,6 +155,10 @@ pub trait VisitorMut<'a>: Sized {
     /// Visit [`Function`] node.
     #[inline]
     fn visit_function(&mut self, _: &'a Function) {}
+
+    /// Visit a variable reference.
+    #[inline]
+    fn visit_variable(&mut self, _: &'a Variable) {}
 
     // TODO: add visitor methods for literals?
 }

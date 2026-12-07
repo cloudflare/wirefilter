@@ -77,6 +77,14 @@ pub enum LexErrorKind {
     #[error("unknown identifier")]
     UnknownIdentifier,
 
+    /// A variable reference has no declaration in the active variable scheme.
+    #[error("unknown variable")]
+    UnknownVariable,
+
+    /// A variable reference does not follow the variable name grammar.
+    #[error("invalid variable reference")]
+    InvalidVariableReference,
+
     /// The operation cannot be performed on this Field
     #[error("cannot perform this operation on type {lhs_type:?}")]
     UnsupportedOp {

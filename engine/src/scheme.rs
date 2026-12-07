@@ -17,8 +17,8 @@ use std::iter::Iterator;
 use std::sync::Arc;
 use thiserror::Error;
 
-/// An error that occurs if two underlying [schemes](struct@Scheme)
-/// don't match.
+/// An error that occurs when a filter's field or variable scheme does not
+/// match the execution context.
 #[derive(Debug, PartialEq, Eq, Error)]
 #[error("underlying schemes do not match")]
 pub struct SchemeMismatchError;
@@ -497,9 +497,28 @@ pub enum IdentifierRegistrationError {
     #[error("invalid identifier {0}")]
     InvalidIdentifier(Box<str>),
 
+    /// The identifier belongs to the configured variable namespace.
+    #[error("identifier {0} is reserved for variables")]
+    ReservedForVariables(Box<str>),
+
     /// The identifier is already registered as a field or function.
     #[error("{0}")]
     Redefinition(#[from] IdentifierRedefinitionError),
+}
+
+/// An invalid variable prefix or a prefix that collides with a registered identifier.
+#[derive(Debug, PartialEq, Eq, Error)]
+pub enum VariablePrefixError {
+    /// The nonempty prefix is not a valid field identifier.
+    #[error("invalid variable prefix {0}")]
+    InvalidPrefix(Box<str>),
+    /// A field or function already occupies the namespace.
+    #[error("identifier {0} conflicts with the variable prefix")]
+    ExistingIdentifier(Box<str>),
+}
+
+fn is_in_variable_namespace(name: &str, prefix: &str) -> bool {
+    !prefix.is_empty() && name.starts_with(prefix)
 }
 
 fn is_valid_identifier(name: &str) -> bool {
@@ -658,6 +677,8 @@ pub struct SchemeBuilder {
     functions: Vec<(IdentifierName, Box<dyn FunctionDefinition>)>,
     items: HashMap<IdentifierName, SchemeItem, FnvBuildHasher>,
 
+    variable_prefix: Box<str>,
+
     list_types: HashMap<Type, usize, FnvBuildHasher>,
     lists: Vec<(Type, Box<dyn ListDefinition>)>,
 
@@ -670,6 +691,32 @@ impl SchemeBuilder {
         Default::default()
     }
 
+    /// Reserves a field-like prefix for variables, such as `cf.var` or `var_`.
+    ///
+    /// A dot is appended to a nonempty prefix before variable names. An empty
+    /// prefix disables variable references.
+    pub fn set_variable_prefix(&mut self, prefix: &str) -> Result<(), VariablePrefixError> {
+        if !prefix.is_empty() && !is_valid_identifier(prefix) {
+            return Err(VariablePrefixError::InvalidPrefix(prefix.into()));
+        }
+        let reference_prefix = if prefix.is_empty() {
+            String::new()
+        } else {
+            format!("{prefix}.")
+        };
+        if let Some(name) = self
+            .items
+            .keys()
+            .find(|name| is_in_variable_namespace(name, &reference_prefix))
+        {
+            return Err(VariablePrefixError::ExistingIdentifier(
+                name.as_ref().into(),
+            ));
+        }
+        self.variable_prefix = reference_prefix.into_boxed_str();
+        Ok(())
+    }
+
     fn add_field_full(
         &mut self,
         name: Arc<str>,
@@ -680,6 +727,12 @@ impl SchemeBuilder {
             return Err(IdentifierRegistrationError::InvalidIdentifier(Box::from(
                 name.as_ref(),
             )));
+        }
+
+        if is_in_variable_namespace(&name, &self.variable_prefix) {
+            return Err(IdentifierRegistrationError::ReservedForVariables(
+                name.as_ref().into(),
+            ));
         }
 
         match self.items.entry(name) {
@@ -736,6 +789,12 @@ impl SchemeBuilder {
             )));
         }
 
+        if is_in_variable_namespace(name, &self.variable_prefix) {
+            return Err(IdentifierRegistrationError::ReservedForVariables(
+                name.into(),
+            ));
+        }
+
         match self.items.entry(name.into()) {
             Entry::Occupied(entry) => Err(match entry.get() {
                 SchemeItem::Field(_) => IdentifierRedefinitionError::Field(FieldRedefinitionError(
@@ -788,6 +847,7 @@ impl SchemeBuilder {
             fields,
             functions,
             items,
+            variable_prefix,
             list_types,
             lists,
             nil_not_equal_is_false,
@@ -797,6 +857,7 @@ impl SchemeBuilder {
                 fields: fields.into_boxed_slice(),
                 functions: functions.into_boxed_slice(),
                 items,
+                variable_prefix,
                 list_types,
                 lists: lists.into_boxed_slice(),
                 nil_not_equal_is_false,
@@ -833,6 +894,7 @@ struct SchemeData {
     fields: Box<[FieldDefinition]>,
     functions: Box<[(IdentifierName, Box<dyn FunctionDefinition>)]>,
     items: HashMap<IdentifierName, SchemeItem, FnvBuildHasher>,
+    variable_prefix: Box<str>,
     list_types: HashMap<Type, usize, FnvBuildHasher>,
     lists: Box<[(Type, Box<dyn ListDefinition>)]>,
     nil_not_equal_is_false: bool,
@@ -919,6 +981,12 @@ impl<'de> Deserialize<'de> for Scheme {
 }
 
 impl<'s> Scheme {
+    /// Returns the variable reference prefix, including its trailing dot, or
+    /// an empty string if variables are disabled.
+    pub fn variable_prefix(&self) -> &str {
+        &self.inner.variable_prefix
+    }
+
     /// Returns the [`identifier`](enum@Identifier) with the specified `name`.
     pub(crate) fn get(&'s self, name: &str) -> Option<Identifier<'s>> {
         self.inner.items.get(name).map(move |item| match *item {

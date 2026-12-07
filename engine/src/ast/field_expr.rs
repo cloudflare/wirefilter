@@ -2,7 +2,6 @@ use super::Expr;
 use super::function_expr::FunctionCallExpr;
 use super::parse::FilterParser;
 use super::visitor::{Visitor, VisitorMut};
-use crate::Scheme;
 use crate::ast::index_expr::{Compare, IndexExpr};
 use crate::compiler::Compiler;
 use crate::execution_context::{ContextFamily, ExecutionContextReader};
@@ -17,6 +16,7 @@ use crate::strict_partial_ord::StrictPartialOrd;
 use crate::types::{
     ExpectedTypeList, GetType, LhsValue, LiteralSet, LiteralValue, Type, TypeMismatchError,
 };
+use crate::{Scheme, Variable, VariableName};
 use serde::{Serialize, Serializer};
 use sliceslice::MemchrSearcher;
 use std::cmp::Ordering;
@@ -528,6 +528,8 @@ pub enum IdentifierExpr {
     Field(Field),
     /// Function call
     FunctionCallExpr(FunctionCallExpr),
+    /// Variable access.
+    Variable(Variable),
 }
 
 impl IdentifierExpr {
@@ -536,12 +538,41 @@ impl IdentifierExpr {
         match self {
             Self::Field(f) => f.scheme(),
             Self::FunctionCallExpr(call) => call.function.scheme(),
+            Self::Variable(variable) => variable.scheme(),
         }
     }
 }
 
 impl<'i, 's> LexWith<'i, &FilterParser<'s>> for IdentifierExpr {
     fn lex_with(input: &'i str, parser: &FilterParser<'s>) -> LexResult<'i, Self> {
+        let prefix = parser.scheme.variable_prefix();
+        if !prefix.is_empty()
+            && let Some(after_prefix) = input.strip_prefix(prefix)
+        {
+            let end = after_prefix
+                .char_indices()
+                .take_while(|(_, ch)| ch.is_alphanumeric() || *ch == '_' || *ch == '.')
+                .last()
+                .map_or(0, |(index, ch)| index + ch.len_utf8());
+            let name = &after_prefix[..end];
+            if !VariableName::is_valid(name) {
+                return Err((
+                    LexErrorKind::InvalidVariableReference,
+                    &input[..prefix.len() + end],
+                ));
+            }
+            let Some(variable) = parser
+                .variables
+                .as_ref()
+                .and_then(|schema| schema.get(name))
+            else {
+                return Err((LexErrorKind::UnknownVariable, &input[..prefix.len() + end]));
+            };
+            return Ok((
+                IdentifierExpr::Variable(variable.to_owned()),
+                &after_prefix[end..],
+            ));
+        }
         let (item, input) = Identifier::lex_with(input, parser.scheme)?;
         match item {
             Identifier::Field(field) => Ok((IdentifierExpr::Field(field.to_owned()), input)),
@@ -559,6 +590,7 @@ impl GetType for IdentifierExpr {
         match self {
             IdentifierExpr::Field(field) => field.get_type(),
             IdentifierExpr::FunctionCallExpr(call) => call.get_type(),
+            IdentifierExpr::Variable(variable) => variable.get_type(),
         }
     }
 }
