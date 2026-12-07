@@ -1,4 +1,4 @@
-use crate::scheme::{Field, List, Scheme, SchemeMismatchError};
+use crate::scheme::{Scheme, SchemeMismatchError};
 use crate::types::{GetType, LhsValue, LhsValueSeed, Type, TypeMismatchError};
 use crate::{FieldRef, ListMatcher, ListRef, UnknownFieldError};
 use serde::Serialize;
@@ -137,46 +137,24 @@ impl<'e, U> ExecutionContext<'e, U> {
         }
     }
 
+    /// Get the value of a field, or `None` if the field is unset.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the field belongs to a different scheme.
     #[inline]
-    pub(crate) fn get_field_value_unchecked(&self, field: &Field) -> Option<&LhsValue<'_>> {
-        // This is safe because this code is reachable only from Filter::execute
-        // which already performs the scheme compatibility check, but check that
-        // invariant holds in the future at least in the debug mode.
-        debug_assert!(self.scheme() == field.scheme());
-
-        // For now we panic in this, but later we are going to align behaviour
-        // with wireshark: resolve all subexpressions that don't have RHS value
-        // to `false`.
-        match self.values[field.index()].as_ref() {
-            Some(value) => Some(value),
-            None => {
-                if field.optional() {
-                    None
-                } else {
-                    panic!(
-                        "Field {} was registered as mandatory but not given a value",
-                        field.name()
-                    );
-                }
-            }
-        }
-    }
-
-    /// Get the value of a field.
     pub fn get_field_value(&self, field: FieldRef<'_>) -> Option<&LhsValue<'_>> {
         assert!(self.scheme() == field.scheme());
 
         self.values[field.index()].as_ref()
     }
 
-    #[inline]
-    pub(crate) fn get_list_matcher_unchecked(&self, list: &List) -> &dyn ListMatcher {
-        debug_assert!(self.scheme() == list.scheme());
-
-        &*self.list_matchers[list.index()]
-    }
-
     /// Get the list matcher object for the specified list type.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the list belongs to a different scheme.
+    #[inline]
     pub fn get_list_matcher(&self, list: ListRef<'_>) -> &dyn ListMatcher {
         assert!(self.scheme() == list.scheme());
 

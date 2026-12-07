@@ -253,6 +253,17 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "Field foo was registered as mandatory but not given a value")]
+    fn test_unset_mandatory_field() {
+        let scheme = Scheme! { foo: Int }.build();
+        let filter = scheme.parse("foo == 42").unwrap().compile();
+        let ctx = ExecutionContext::new(&scheme);
+
+        assert_eq!(ctx.get_field_value(scheme.get_field("foo").unwrap()), None);
+        let _ = filter.execute(&ctx);
+    }
+
+    #[test]
     fn ensure_send_and_sync() {
         fn is_send<T: Send>() {}
         fn is_sync<T: Sync>() {}
