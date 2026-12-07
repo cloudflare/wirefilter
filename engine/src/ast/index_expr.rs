@@ -7,12 +7,26 @@ use crate::execution_context::ExecutionContext;
 use crate::filter::{CompiledExpr, CompiledOneExpr, CompiledValueExpr, CompiledVecExpr};
 use crate::lex::{Lex, LexErrorKind, LexResult, LexWith, expect, skip_space, span};
 use crate::lhs_types::{Array, Map, TypedArray};
-use crate::scheme::{FieldIndex, IndexAccessError};
+use crate::scheme::{FieldIndex, FieldRef, IndexAccessError};
 use crate::types::{GetType, IntoIter, LhsValue, Type};
 use serde::ser::SerializeSeq;
 use serde::{Serialize, Serializer};
 
 const BOOL_ARRAY: TypedArray<'_, bool> = TypedArray::new();
+
+#[inline]
+fn read_field_value<'a, U>(
+    ctx: &'a ExecutionContext<'_, U>,
+    field: FieldRef<'_>,
+) -> Option<&'a LhsValue<'a>> {
+    match ctx.get_field_value(field) {
+        None if !field.optional() => panic!(
+            "Field {} was registered as mandatory but not given a value",
+            field.name()
+        ),
+        value => value,
+    }
+}
 
 /// IndexExpr is an expr that destructures an index into an IdentifierExpr.
 ///
@@ -83,7 +97,7 @@ impl ValueExpr for IndexExpr {
             // Fast path
             match identifier {
                 IdentifierExpr::Field(f) => CompiledValueExpr::new(move |ctx| {
-                    ctx.get_field_value_unchecked(&f)
+                    read_field_value(ctx, f.as_ref())
                         .map(LhsValue::as_ref)
                         .ok_or(ty)
                 }),
@@ -93,7 +107,7 @@ impl ValueExpr for IndexExpr {
             // Average path
             match identifier {
                 IdentifierExpr::Field(f) => CompiledValueExpr::new(move |ctx| {
-                    ctx.get_field_value_unchecked(&f)
+                    read_field_value(ctx, f.as_ref())
                         .and_then(|value| value.get_nested(&indexes))
                         .map(LhsValue::as_ref)
                         .ok_or(ty)
@@ -115,7 +129,7 @@ impl ValueExpr for IndexExpr {
                 IdentifierExpr::Field(f) => CompiledValueExpr::new(move |ctx| {
                     let mut iter = MapEachIterator::from_indexes(&indexes[..]);
                     iter.reset(
-                        ctx.get_field_value_unchecked(&f)
+                        read_field_value(ctx, f.as_ref())
                             .map(LhsValue::as_ref)
                             .ok_or(return_type)?,
                     );
@@ -188,13 +202,13 @@ impl IndexExpr {
             IdentifierExpr::Field(f) => {
                 if indexes.is_empty() {
                     CompiledOneExpr::new(move |ctx| {
-                        ctx.get_field_value_unchecked(&f)
+                        read_field_value(ctx, f.as_ref())
                             .map(|value| comp.compare(value, ctx))
                             .unwrap_or(default)
                     })
                 } else {
                     CompiledOneExpr::new(move |ctx| {
-                        ctx.get_field_value_unchecked(&f)
+                        read_field_value(ctx, f.as_ref())
                             .and_then(|value| value.get_nested(&indexes))
                             .map_or(
                                 default,
@@ -237,7 +251,7 @@ impl IndexExpr {
             }
             IdentifierExpr::Field(f) => CompiledVecExpr::new(move |ctx| {
                 let comp = &comp;
-                ctx.get_field_value_unchecked(&f)
+                read_field_value(ctx, f.as_ref())
                     .and_then(|value| value.get_nested(&indexes))
                     .map_or(
                         BOOL_ARRAY,
@@ -264,7 +278,7 @@ impl IndexExpr {
         match identifier {
             IdentifierExpr::Field(f) => CompiledVecExpr::new(move |ctx| {
                 let mut iter = MapEachIterator::from_indexes(&indexes[..]);
-                match ctx.get_field_value_unchecked(&f) {
+                match read_field_value(ctx, f.as_ref()) {
                     Some(value) => iter.reset(value.as_ref()),
                     None => return TypedArray::default(),
                 };

@@ -595,13 +595,15 @@ pub struct List {
 }
 
 impl List {
+    /// Returns the list's index in the [`Scheme`](struct@Scheme).
     #[inline]
-    pub(crate) fn index(&self) -> usize {
+    pub fn index(&self) -> usize {
         self.index
     }
 
+    /// Returns the [`Scheme`](struct@Scheme) to which this list belongs.
     #[inline]
-    pub(crate) fn scheme(&self) -> &Scheme {
+    pub fn scheme(&self) -> &Scheme {
         &self.scheme
     }
 

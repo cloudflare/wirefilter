@@ -1205,7 +1205,7 @@ impl Expr for ComparisonExpr {
                         value: &LhsValue<'e>,
                         ctx: &'e ExecutionContext<'e, U>,
                     ) -> bool {
-                        ctx.get_list_matcher_unchecked(&self.list)
+                        ctx.get_list_matcher(self.list.as_ref())
                             .match_value(self.name.as_str(), value)
                     }
                 }
