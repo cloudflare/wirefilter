@@ -85,6 +85,7 @@ mod rhs_types;
 mod searcher;
 mod strict_partial_ord;
 mod types;
+mod variables;
 
 pub use self::ast::field_expr::{
     ComparisonExpr, ComparisonOpExpr, ComparisonRhs, IdentifierExpr, IntOp, IntRhs, OrderingOp,
@@ -101,7 +102,8 @@ pub use self::ast::{Expr, FilterAst, FilterValueAst, FilterValueExpr, ValueExpr}
 pub use self::compiler::{Compiler, DefaultCompiler};
 pub use self::execution_context::{
     ContextFamily, ExecutionContext, ExecutionContextFamily, ExecutionContextGuard,
-    ExecutionContextReader, InvalidListMatcherError, SetFieldValueError,
+    ExecutionContextReader, InvalidListMatcherError, SetFieldValueError, VariableContext,
+    VariableContextFamily,
 };
 pub use self::filter::{
     CompiledExpr, CompiledOneExpr, CompiledValueExpr, CompiledVecExpr, Filter, FilterValue,
@@ -128,9 +130,13 @@ pub use self::rhs_types::{
 pub use self::scheme::{
     Field, FieldIndex, FieldRedefinitionError, FieldRef, Function, FunctionRedefinitionError,
     FunctionRef, IdentifierRedefinitionError, IdentifierRegistrationError, IndexAccessError, List,
-    ListRef, Scheme, SchemeBuilder, SchemeMismatchError, UnknownFieldError,
+    ListRef, Scheme, SchemeBuilder, SchemeMismatchError, UnknownFieldError, VariablePrefixError,
 };
 pub use self::types::{
     CompoundType, ExpectedType, ExpectedTypeList, GetType, LhsValue, LiteralSet, LiteralValue,
     Type, TypeMismatchError,
+};
+pub use self::variables::{
+    SetVariableValueError, Variable, VariableName, VariableRef, VariableScheme,
+    VariableSchemeError, VariableSchemeMismatchError, VariableValue, VariableValues,
 };

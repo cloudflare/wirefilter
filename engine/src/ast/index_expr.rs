@@ -9,6 +9,7 @@ use crate::lex::{Lex, LexErrorKind, LexResult, LexWith, expect, skip_space, span
 use crate::lhs_types::{Array, Map, TypedArray};
 use crate::scheme::{FieldIndex, FieldRef, IndexAccessError};
 use crate::types::{GetType, IntoIter, LhsValue, Type};
+use crate::variables::{Variable, VariableValue};
 use serde::ser::SerializeSeq;
 use serde::{Serialize, Serializer};
 
@@ -25,6 +26,17 @@ fn read_field_value<'a, C: ExecutionContextReader + ?Sized>(
             field.name()
         ),
         value => value,
+    }
+}
+
+#[inline]
+fn read_variable_value<'a, C: ExecutionContextReader + ?Sized>(
+    ctx: &'a C,
+    variable: &Variable,
+) -> Option<&'a LhsValue<'a>> {
+    match ctx.get_variable_value(variable) {
+        VariableValue::Unassigned => panic!("Variable {variable} was not assigned a value"),
+        VariableValue::Assigned(value) => value,
     }
 }
 
@@ -57,6 +69,7 @@ impl ValueExpr for IndexExpr {
         match self.identifier {
             IdentifierExpr::Field(ref field) => visitor.visit_field(field),
             IdentifierExpr::FunctionCallExpr(ref call) => visitor.visit_function_call_expr(call),
+            IdentifierExpr::Variable(ref variable) => visitor.visit_variable(variable),
         }
     }
 
@@ -67,6 +80,7 @@ impl ValueExpr for IndexExpr {
             IdentifierExpr::FunctionCallExpr(ref mut call) => {
                 visitor.visit_function_call_expr(call)
             }
+            IdentifierExpr::Variable(ref variable) => visitor.visit_variable(variable),
         }
     }
 
@@ -107,6 +121,13 @@ impl ValueExpr for IndexExpr {
                     })
                 }
                 IdentifierExpr::FunctionCallExpr(call) => compiler.compile_function_call_expr(call),
+                IdentifierExpr::Variable(variable) => {
+                    CompiledValueExpr::<C::ContextFamily>::new(move |ctx| {
+                        read_variable_value(ctx, &variable)
+                            .map(LhsValue::as_ref)
+                            .ok_or(ty)
+                    })
+                }
             }
         } else if !flatten {
             // Average path
@@ -128,6 +149,7 @@ impl ValueExpr for IndexExpr {
                             .ok_or(ty)
                     })
                 }
+                IdentifierExpr::Variable(_) => unreachable!("scalar variables cannot be indexed"),
             }
         } else {
             let return_type = Type::Array(ty.into());
@@ -152,6 +174,7 @@ impl ValueExpr for IndexExpr {
                         Ok(LhsValue::Array(Array::try_from_iter(ty, iter).unwrap()))
                     })
                 }
+                IdentifierExpr::Variable(_) => unreachable!("scalar variables cannot be indexed"),
             }
         }
     }
@@ -227,6 +250,14 @@ impl IndexExpr {
                     })
                 }
             }
+            IdentifierExpr::Variable(variable) => {
+                debug_assert!(indexes.is_empty());
+                CompiledOneExpr::<C::ContextFamily>::new(move |ctx| {
+                    read_variable_value(ctx, &variable)
+                        .map(|value| comp.compare(value, ctx))
+                        .unwrap_or(default)
+                })
+            }
         }
     }
 
@@ -272,6 +303,7 @@ impl IndexExpr {
                         },
                     )
             }),
+            IdentifierExpr::Variable(_) => unreachable!("scalar variables cannot be mapped"),
         }
     }
 
@@ -309,6 +341,7 @@ impl IndexExpr {
                     TypedArray::from_iter(iter.map(|item| comp.compare(&item, ctx)))
                 })
             }
+            IdentifierExpr::Variable(_) => unreachable!("scalar variables cannot be mapped"),
         }
     }
 
@@ -468,6 +501,7 @@ impl Serialize for IndexExpr {
             match &self.identifier {
                 IdentifierExpr::Field(field) => seq.serialize_element(field)?,
                 IdentifierExpr::FunctionCallExpr(call) => seq.serialize_element(call)?,
+                IdentifierExpr::Variable(variable) => seq.serialize_element(variable)?,
             };
             for index in &self.indexes {
                 seq.serialize_element(index)?;

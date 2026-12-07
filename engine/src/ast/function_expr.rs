@@ -192,20 +192,24 @@ impl<'i, 's> LexWith<'i, &FilterParser<'s>> for FunctionCallArgExpr {
         }
 
         // Fallback to blind parsing next argument
-        if let Ok((lhs, input)) = IndexExpr::lex_with(input, parser) {
-            let lookahead = skip_space(input);
-            if ComparisonOp::lex(lookahead).is_ok() {
-                return ComparisonExpr::lex_with_lhs(input, parser, lhs).map(|(op, input)| {
-                    (
-                        FunctionCallArgExpr::Logical(LogicalExpr::Comparison(op)),
-                        input,
-                    )
-                });
-            } else {
-                return Ok((FunctionCallArgExpr::IndexExpr(lhs), input));
+        let index_error = match IndexExpr::lex_with(input, parser) {
+            Ok((lhs, input)) => {
+                let lookahead = skip_space(input);
+                if ComparisonOp::lex(lookahead).is_ok() {
+                    return ComparisonExpr::lex_with_lhs(input, parser, lhs).map(|(op, input)| {
+                        (
+                            FunctionCallArgExpr::Logical(LogicalExpr::Comparison(op)),
+                            input,
+                        )
+                    });
+                } else {
+                    return Ok((FunctionCallArgExpr::IndexExpr(lhs), input));
+                }
             }
-        }
+            Err(error) => error,
+        };
 
+        // Keep an identifier error only if no literal can be parsed.
         LiteralValue::lex_with(input, Type::Ip)
             .map(|(literal, input)| (FunctionCallArgExpr::Literal(literal), input))
             .or_else(|_| {
@@ -218,7 +222,13 @@ impl<'i, 's> LexWith<'i, &FilterParser<'s>> for FunctionCallArgExpr {
                 LiteralValue::lex_with(input, Type::Bytes)
                     .map(|(literal, input)| (FunctionCallArgExpr::Literal(literal), input))
             })
-            .map_err(|_| (LexErrorKind::EOF, _initial_input))
+            .map_err(|_| match index_error {
+                (
+                    kind @ (LexErrorKind::UnknownVariable | LexErrorKind::InvalidVariableReference),
+                    span,
+                ) => (kind, span),
+                _ => (LexErrorKind::EOF, _initial_input),
+            })
     }
 }
 
@@ -692,6 +702,79 @@ mod tests {
             LexErrorKind::NestingLimitExceeded { limit: 2 },
             "( http.host ) ) )"
         );
+    }
+
+    #[test]
+    fn nested_variable_errors_survive_function_argument_fallback() {
+        let mut builder = crate::SchemeBuilder::new();
+        builder.set_variable_prefix("cf.var").unwrap();
+        for name in ["concat", "dec_nested"] {
+            builder
+                .add_function(name, crate::ConcatFunction::new())
+                .unwrap();
+        }
+        let scheme = builder.build();
+        let variables =
+            crate::VariableScheme::new(&scheme, [("known".to_owned(), Type::Bytes)]).unwrap();
+        let parser = FilterParser::with_variables(&scheme, &variables);
+
+        for (reference, expected_kind) in [
+            ("cf.var.missing", LexErrorKind::UnknownVariable),
+            ("cf.var.1bad", LexErrorKind::InvalidVariableReference),
+        ] {
+            let value = format!("concat(dec_nested({reference}, \"x\"), \"y\")");
+            let filter = format!("{value} == \"z\"");
+            for error in [
+                parser.parse_value(&value).unwrap_err(),
+                parser.parse(&filter).unwrap_err(),
+            ] {
+                assert_eq!(error.kind, expected_kind);
+                assert_eq!(error.span_start, error.input.find(reference).unwrap());
+                assert_eq!(error.span_len, reference.len());
+            }
+        }
+    }
+
+    #[test]
+    fn test_hex_byte_literal_with_dotted_variable_prefix() {
+        let mut builder = crate::SchemeBuilder::new();
+        builder.set_variable_prefix("f").unwrap();
+        builder
+            .add_function("concat", crate::ConcatFunction::new())
+            .unwrap();
+        let scheme = builder.build();
+        let variables =
+            crate::VariableScheme::new(&scheme, [("e".to_owned(), Type::Bytes)]).unwrap();
+        let plain_context = crate::ExecutionContext::new(&scheme);
+        let mut variable_context = crate::ExecutionContext::new(&scheme);
+        variable_context.replace_variable_values(Some(crate::VariableValues::new(&variables)));
+        for (parser, context) in [
+            (FilterParser::new(&scheme), &plain_context),
+            (
+                FilterParser::with_variables(&scheme, &variables),
+                &variable_context,
+            ),
+        ] {
+            let filter = parser
+                .parse("concat(fe:ed, \"x\") == fe:ed:78")
+                .unwrap()
+                .compile();
+            assert_eq!(filter.execute(context), Ok(true));
+        }
+
+        let mut values = crate::VariableValues::new(&variables);
+        values
+            .set(
+                variables.get("e").unwrap(),
+                Some(crate::LhsValue::from("x")),
+            )
+            .unwrap();
+        variable_context.replace_variable_values(Some(values));
+        let filter = FilterParser::with_variables(&scheme, &variables)
+            .parse("concat(fe:ed, f.e) == fe:ed:78")
+            .unwrap()
+            .compile();
+        assert_eq!(filter.execute(&variable_context), Ok(true));
     }
 
     #[test]

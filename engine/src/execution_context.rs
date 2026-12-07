@@ -1,6 +1,9 @@
 use crate::scheme::{Scheme, SchemeMismatchError};
 use crate::types::{GetType, LhsValue, LhsValueSeed, Type, TypeMismatchError};
-use crate::{FieldRef, ListMatcher, ListRef, UnknownFieldError};
+use crate::{
+    FieldRef, ListMatcher, ListRef, UnknownFieldError, Variable, VariableScheme, VariableValue,
+    VariableValues,
+};
 use serde::Serialize;
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::ser::{SerializeMap, SerializeSeq, Serializer};
@@ -39,10 +42,15 @@ pub struct InvalidListMatcherError {
 ///
 /// It acts as a map in terms of public API, but provides a constant-time
 /// index-based access to values for a filter during execution.
+/// Assigned variables serialize as top-level keys with their variable scheme's
+/// prefix. Missing keys are unassigned, while `null` is assigned nil. To
+/// deserialize variable keys, first install [`VariableValues`] for the same
+/// variable scheme on the destination context.
 #[derive(Debug, PartialEq)]
 pub struct ExecutionContext<'e, U = ()> {
     scheme: Scheme,
     values: Box<[Option<LhsValue<'e>>]>,
+    variable_values: Option<VariableValues<'e>>,
     list_matchers: Box<[Box<dyn ListMatcher>]>,
     user_data: U,
 }
@@ -65,6 +73,7 @@ impl<'e, U> ExecutionContext<'e, U> {
         ExecutionContext {
             scheme: scheme.clone(),
             values: vec![None; scheme.field_count()].into(),
+            variable_values: None,
             list_matchers: scheme
                 .lists()
                 .map(|list| list.definition().new_matcher())
@@ -150,6 +159,51 @@ impl<'e, U> ExecutionContext<'e, U> {
         self.values[field.index()].as_ref()
     }
 
+    /// Replaces the active variable values and returns the previous set.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the values belong to a different Wirefilter scheme.
+    #[inline]
+    pub fn replace_variable_values(
+        &mut self,
+        values: Option<VariableValues<'e>>,
+    ) -> Option<VariableValues<'e>> {
+        if let Some(values) = &values {
+            assert_eq!(self.scheme(), values.variable_scheme().scheme());
+        }
+        std::mem::replace(&mut self.variable_values, values)
+    }
+
+    /// Returns the active variable values, if any.
+    #[inline]
+    pub fn variable_values(&self) -> Option<&VariableValues<'e>> {
+        self.variable_values.as_ref()
+    }
+
+    /// Returns the variable's assignment state. An assigned `None` is nil.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the variable belongs to a different scheme.
+    #[inline]
+    pub fn get_variable_value(&self, variable: &Variable) -> VariableValue<'_> {
+        assert!(self.scheme() == variable.scheme());
+        self.variable_values
+            .as_ref()
+            .map_or(VariableValue::Unassigned, |values| {
+                values.get_owned_state(variable)
+            })
+    }
+
+    /// Returns the scheme of the active variable values, if any.
+    #[inline]
+    pub fn variable_scheme(&self) -> Option<&VariableScheme> {
+        self.variable_values
+            .as_ref()
+            .map(VariableValues::variable_scheme)
+    }
+
     /// Get the list matcher object for the specified list type.
     ///
     /// # Panics
@@ -201,6 +255,7 @@ impl<'e, U> ExecutionContext<'e, U> {
         ExecutionContext {
             scheme: self.scheme,
             values: self.values,
+            variable_values: self.variable_values,
             list_matchers: self.list_matchers,
             user_data: default(self.user_data),
         }
@@ -218,6 +273,7 @@ impl<'e, U> ExecutionContext<'e, U> {
         ExecutionContext {
             scheme: self.scheme.clone(),
             values: self.values.clone(),
+            variable_values: self.variable_values.clone(),
             list_matchers: self.list_matchers.clone(),
             user_data,
         }
@@ -228,6 +284,7 @@ impl<'e, U> ExecutionContext<'e, U> {
     #[inline]
     pub fn clear(&mut self) {
         self.values.iter_mut().for_each(|value| *value = None);
+        self.variable_values = None;
         self.list_matchers
             .iter_mut()
             .for_each(|list_matcher| list_matcher.clear());
@@ -240,6 +297,11 @@ impl<U> ExecutionContextReader for ExecutionContext<'_, U> {
     #[inline]
     fn scheme(&self) -> &Scheme {
         ExecutionContext::scheme(self)
+    }
+
+    #[inline]
+    fn variable_scheme(&self) -> Option<&VariableScheme> {
+        ExecutionContext::variable_scheme(self)
     }
 
     #[inline]
@@ -256,6 +318,11 @@ impl<U> ExecutionContextReader for ExecutionContext<'_, U> {
     fn get_user_data(&self) -> &U {
         ExecutionContext::get_user_data(self)
     }
+
+    #[inline]
+    fn get_variable_value(&self, variable: &Variable) -> VariableValue<'_> {
+        ExecutionContext::get_variable_value(self, variable)
+    }
 }
 
 /// Guard over a temporarily borrowed [`ExecutionContext`].
@@ -270,11 +337,13 @@ impl<'a, 'e, U, T> ExecutionContextGuard<'a, 'e, U, T> {
     fn new(old: &'a mut ExecutionContext<'e, U>, user_data: T) -> Self {
         let scheme = old.scheme().clone();
         let values = std::mem::take(&mut old.values);
+        let variable_values = std::mem::take(&mut old.variable_values);
         let list_matchers = std::mem::take(&mut old.list_matchers);
 
         let new = ExecutionContext {
             scheme,
             values,
+            variable_values,
             list_matchers,
             user_data,
         };
@@ -300,6 +369,7 @@ impl<U, T> std::ops::DerefMut for ExecutionContextGuard<'_, '_, U, T> {
 impl<U, T> Drop for ExecutionContextGuard<'_, '_, U, T> {
     fn drop(&mut self) {
         self.old.values = std::mem::take(&mut self.new.values);
+        self.old.variable_values = std::mem::take(&mut self.new.variable_values);
         self.old.list_matchers = std::mem::take(&mut self.new.list_matchers);
     }
 }
@@ -442,6 +512,46 @@ impl Serialize for ListMatcherSlice<'_> {
     }
 }
 
+struct OptionalLhsValueSeed<'a>(&'a Type);
+
+impl<'de> DeserializeSeed<'de> for OptionalLhsValueSeed<'_> {
+    type Value = Option<LhsValue<'de>>;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct OptionalLhsValueVisitor<'a>(&'a Type);
+
+        impl<'de> Visitor<'de> for OptionalLhsValueVisitor<'_> {
+            type Value = Option<LhsValue<'de>>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(formatter, "a value of type {} or null", self.0)
+            }
+
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_some<D: Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> Result<Self::Value, D::Error> {
+                LhsValueSeed(self.0).deserialize(deserializer).map(Some)
+            }
+        }
+
+        deserializer.deserialize_option(OptionalLhsValueVisitor(self.0))
+    }
+}
+
+/// Deserializes fields, lists, and variables into a context. Variable keys require
+/// a matching [`VariableValues`] to be installed before deserialization.
 impl<'de, U> DeserializeSeed<'de> for &mut ExecutionContext<'de, U> {
     type Value = ();
 
@@ -462,6 +572,17 @@ impl<'de, U> DeserializeSeed<'de> for &mut ExecutionContext<'de, U> {
             where
                 M: MapAccess<'de>,
             {
+                let variable_scheme = self
+                    .0
+                    .variable_values
+                    .as_ref()
+                    .map(|values| values.variable_scheme().clone());
+                if let Some(values) = &mut self.0.variable_values {
+                    values.clear();
+                }
+                let mut seen_variables =
+                    vec![false; variable_scheme.as_ref().map_or(0, |v| v.len())];
+                let context_prefix = self.0.scheme.variable_prefix().to_owned();
                 while let Some(key) = access.next_key::<Cow<'_, str>>()? {
                     if key == "$lists" {
                         // Deserialize lists
@@ -469,12 +590,27 @@ impl<'de, U> DeserializeSeed<'de> for &mut ExecutionContext<'de, U> {
                             &self.0.scheme,
                             &mut self.0.list_matchers,
                         ))?;
-                    } else {
-                        let field = self
-                            .0
-                            .scheme
-                            .get_field(&key)
-                            .map_err(|_| de::Error::custom(format!("unknown field: {key}")))?;
+                        continue;
+                    }
+                    let variable = variable_scheme.as_ref().and_then(|variables| {
+                        key.strip_prefix(&context_prefix)
+                            .and_then(|name| variables.get(name))
+                    });
+                    let field = self.0.scheme.get_field(&key).ok();
+                    if let Some(variable) = variable {
+                        if seen_variables[variable.index()] {
+                            return Err(de::Error::custom(format!("duplicate variable: {key}")));
+                        }
+                        seen_variables[variable.index()] = true;
+                        let value =
+                            access.next_value_seed(OptionalLhsValueSeed(&variable.get_type()))?;
+                        self.0
+                            .variable_values
+                            .as_mut()
+                            .unwrap()
+                            .set(variable, value)
+                            .map_err(de::Error::custom)?;
+                    } else if let Some(field) = field {
                         let value = access
                             .next_value_seed::<LhsValueSeed<'_>>(LhsValueSeed(&field.get_type()))?;
                         self.0
@@ -489,6 +625,20 @@ impl<'de, U> DeserializeSeed<'de> for &mut ExecutionContext<'de, U> {
                                 )),
                                 SetFieldValueError::SchemeMismatch(_) => unreachable!(),
                             })?;
+                    } else if variable_scheme.is_some()
+                        && !context_prefix.is_empty()
+                        && key.starts_with(&context_prefix)
+                    {
+                        return Err(de::Error::custom(format!("unknown variable: {key}")));
+                    } else if variable_scheme.is_none()
+                        && !context_prefix.is_empty()
+                        && key.starts_with(&context_prefix)
+                    {
+                        return Err(de::Error::custom(
+                            "variable values have not been configured",
+                        ));
+                    } else {
+                        return Err(de::Error::custom(format!("unknown field: {key}")));
                     }
                 }
 
@@ -505,10 +655,20 @@ impl<U> Serialize for ExecutionContext<'_, U> {
     where
         S: Serializer,
     {
-        let mut map = serializer.serialize_map(Some(self.values.len()))?;
+        let mut map = serializer.serialize_map(None)?;
         for field in self.scheme().fields() {
             if let Some(Some(value)) = self.values.get(field.index()) {
                 map.serialize_entry(field.name(), value)?;
+            }
+        }
+        if let Some(values) = &self.variable_values {
+            let variables = values.variable_scheme();
+            let prefix = self.scheme().variable_prefix();
+            for variable in variables.iter() {
+                let name = format!("{prefix}{}", variable.name());
+                if values.is_assigned(variable).unwrap() {
+                    map.serialize_entry(&name, &values.get(variable).unwrap())?;
+                }
             }
         }
 
@@ -551,7 +711,7 @@ impl<U> Serialize for ExecutionContext<'_, U> {
 /// Read access to the runtime data used when evaluating filters.
 ///
 /// Implement this trait on an application context to expose its scheme, field
-/// values, list matchers, and user data. Implement [`ContextFamily`] on a marker
+/// values, list matchers, variable bindings, and user data. Implement [`ContextFamily`] on a marker
 /// type to compile filters for that context. [`ExecutionContext`] provides the
 /// default implementation, and references to any implementation also implement
 /// this trait.
@@ -573,6 +733,10 @@ impl<U> Serialize for ExecutionContext<'_, U> {
 ///   Clones of the same [`struct@Scheme`] share its identity; independently constructed
 ///   schemes are not interchangeable even when their definitions are identical.
 /// - Present field values must have their registered Wirefilter types.
+/// - Present variable values must have the types declared by their variable scheme.
+/// - An unassigned variable returns [`VariableValue::Unassigned`]. The evaluator
+///   panics if an expression reads it. An assigned nil returns
+///   [`VariableValue::Assigned`] with `None`.
 /// - Checked field and list getters must reject handles from another scheme.
 /// - An unset field returns `None` from the getter, including a mandatory field.
 ///   Filter evaluation panics if an expression reads an unset mandatory field.
@@ -589,6 +753,16 @@ pub trait ExecutionContextReader {
 
     /// Returns the scheme describing this context's fields and lists.
     fn scheme(&self) -> &Scheme;
+
+    /// Returns the scheme of installed variable values, if any.
+    ///
+    /// A context that supplies variable values must override this method so
+    /// compiled filters can verify their scheme before evaluation. Unassigned
+    /// slots in installed values still panic only when read.
+    #[inline]
+    fn variable_scheme(&self) -> Option<&VariableScheme> {
+        None
+    }
 
     /// Returns a field's value, or `None` if it has not been provided.
     ///
@@ -610,6 +784,16 @@ pub trait ExecutionContextReader {
 
     /// Returns the application data associated with this context.
     fn get_user_data(&self) -> &Self::UserData;
+
+    /// Returns the variable's assignment state. The evaluator checks unassigned reads.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `variable` belongs to a different scheme.
+    #[inline]
+    fn get_variable_value(&self, _variable: &Variable) -> VariableValue<'_> {
+        VariableValue::Unassigned
+    }
 }
 
 impl<C: ExecutionContextReader + ?Sized> ExecutionContextReader for &C {
@@ -618,6 +802,11 @@ impl<C: ExecutionContextReader + ?Sized> ExecutionContextReader for &C {
     #[inline]
     fn scheme(&self) -> &Scheme {
         (**self).scheme()
+    }
+
+    #[inline]
+    fn variable_scheme(&self) -> Option<&VariableScheme> {
+        (**self).variable_scheme()
     }
 
     #[inline]
@@ -633,6 +822,11 @@ impl<C: ExecutionContextReader + ?Sized> ExecutionContextReader for &C {
     #[inline]
     fn get_user_data(&self) -> &Self::UserData {
         (**self).get_user_data()
+    }
+
+    #[inline]
+    fn get_variable_value(&self, variable: &Variable) -> VariableValue<'_> {
+        (**self).get_variable_value(variable)
     }
 }
 
@@ -746,6 +940,72 @@ pub struct ExecutionContextFamily<U = ()>(PhantomData<fn() -> U>);
 impl<U: 'static> ContextFamily for ExecutionContextFamily<U> {
     type Context<'data> = ExecutionContext<'data, U>;
     type UserData = U;
+}
+
+/// Read-only view of a context with bindings borrowed for one evaluation.
+pub struct VariableContext<'data, C: ExecutionContextReader> {
+    context: &'data C,
+    values: Option<&'data VariableValues<'data>>,
+}
+
+impl<'data, C: ExecutionContextReader> VariableContext<'data, C> {
+    /// Borrows the context and the current variable bindings without copying values.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the values belong to a different Wirefilter scheme.
+    #[inline]
+    pub fn new(context: &'data C, values: Option<&'data VariableValues<'data>>) -> Self {
+        if let Some(values) = values {
+            assert_eq!(context.scheme(), values.variable_scheme().scheme());
+        }
+        Self { context, values }
+    }
+}
+
+impl<C: ExecutionContextReader> ExecutionContextReader for VariableContext<'_, C> {
+    type UserData = C::UserData;
+
+    #[inline]
+    fn scheme(&self) -> &Scheme {
+        self.context.scheme()
+    }
+
+    #[inline]
+    fn variable_scheme(&self) -> Option<&VariableScheme> {
+        self.values.map(VariableValues::variable_scheme)
+    }
+
+    #[inline]
+    fn get_field_value(&self, field: FieldRef<'_>) -> Option<&LhsValue<'_>> {
+        self.context.get_field_value(field)
+    }
+
+    #[inline]
+    fn get_list_matcher(&self, list: ListRef<'_>) -> &dyn ListMatcher {
+        self.context.get_list_matcher(list)
+    }
+
+    #[inline]
+    fn get_user_data(&self) -> &Self::UserData {
+        self.context.get_user_data()
+    }
+
+    #[inline]
+    fn get_variable_value(&self, variable: &Variable) -> VariableValue<'_> {
+        assert!(self.scheme() == variable.scheme());
+        self.values.map_or(VariableValue::Unassigned, |values| {
+            values.get_owned_state(variable)
+        })
+    }
+}
+
+/// Selects [`VariableContext`] over another context family during compilation.
+pub struct VariableContextFamily<F: ContextFamily>(PhantomData<fn() -> F>);
+
+impl<F: ContextFamily> ContextFamily for VariableContextFamily<F> {
+    type Context<'data> = VariableContext<'data, F::Context<'data>>;
+    type UserData = F::UserData;
 }
 
 #[test]
@@ -1083,5 +1343,140 @@ mod tests {
         let stored = ExecutionContext::<()>::new(&scheme());
         let other = scheme();
         ExecutionContextReader::get_list_matcher(&stored, other.get_list(&Type::Bytes).unwrap());
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_replace_variable_values_rejects_different_wirefilter_scheme() {
+        let context_scheme = scheme();
+        let mut builder = crate::SchemeBuilder::new();
+        builder.set_variable_prefix("cf.var").unwrap();
+        let other_scheme = builder.build();
+        let variables =
+            VariableScheme::new(&other_scheme, [("value".to_owned(), Type::Int)]).unwrap();
+        let mut context = ExecutionContext::<()>::new(&context_scheme);
+        context.replace_variable_values(Some(VariableValues::new(&variables)));
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_borrowed_variable_context_rejects_different_wirefilter_scheme() {
+        let context_scheme = scheme();
+        let mut builder = crate::SchemeBuilder::new();
+        builder.set_variable_prefix("cf.var").unwrap();
+        let other_scheme = builder.build();
+        let variables =
+            VariableScheme::new(&other_scheme, [("value".to_owned(), Type::Int)]).unwrap();
+        let context = ExecutionContext::<()>::new(&context_scheme);
+        let values = VariableValues::new(&variables);
+        VariableContext::new(&context, Some(&values));
+    }
+
+    #[test]
+    fn test_variable_values_serialize_as_prefixed_context_keys() {
+        let mut builder = Scheme! { flag: Bool };
+        builder.set_variable_prefix("tenant_var_").unwrap();
+        let scheme = builder.build();
+        let variables = VariableScheme::new(
+            &scheme,
+            [
+                ("count".to_owned(), Type::Int),
+                ("nil".to_owned(), Type::Bytes),
+                ("raw".to_owned(), Type::Bytes),
+                ("unassigned".to_owned(), Type::Bool),
+            ],
+        )
+        .unwrap();
+        let mut original = ExecutionContext::<()>::new(&scheme);
+        original.set_field_value_from_name("flag", true).unwrap();
+        let mut values = VariableValues::new(&variables);
+        values
+            .set(variables.get("count").unwrap(), Some(42i64.into()))
+            .unwrap();
+        values.set(variables.get("nil").unwrap(), None).unwrap();
+        values
+            .set(
+                variables.get("raw").unwrap(),
+                Some(LhsValue::from([0xffu8].as_slice())),
+            )
+            .unwrap();
+        original.replace_variable_values(Some(values));
+
+        let json = serde_json::to_string(&original).unwrap();
+        assert_eq!(
+            json,
+            r#"{"flag":true,"tenant_var_.count":42,"tenant_var_.nil":null,"tenant_var_.raw":[255]}"#
+        );
+
+        let mut restored = ExecutionContext::<()>::new(&scheme);
+        let mut stale = VariableValues::new(&variables);
+        stale
+            .set(variables.get("unassigned").unwrap(), Some(true.into()))
+            .unwrap();
+        restored.replace_variable_values(Some(stale));
+        (&mut restored)
+            .deserialize(&mut serde_json::Deserializer::from_str(&json))
+            .unwrap();
+        assert_eq!(
+            restored.get_field_value(scheme.get_field("flag").unwrap()),
+            Some(&true.into())
+        );
+        assert_eq!(
+            restored.get_variable_value(&variables.get("count").unwrap().to_owned()),
+            VariableValue::Assigned(Some(&42i64.into()))
+        );
+        assert_eq!(
+            restored.get_variable_value(&variables.get("nil").unwrap().to_owned()),
+            VariableValue::Assigned(None)
+        );
+        assert_eq!(
+            restored.get_variable_value(&variables.get("raw").unwrap().to_owned()),
+            VariableValue::Assigned(Some(&LhsValue::from([0xffu8].as_slice())))
+        );
+        assert_eq!(
+            restored.get_variable_value(&variables.get("unassigned").unwrap().to_owned()),
+            VariableValue::Unassigned
+        );
+        let filter = crate::FilterParser::with_variables(&scheme, &variables)
+            .parse("flag and tenant_var_.count == 42")
+            .unwrap()
+            .compile();
+        assert_eq!(filter.execute(&original), filter.execute(&restored));
+    }
+
+    #[test]
+    fn test_deserialize_variable_values_rejects_invalid_bindings() {
+        let mut builder = crate::SchemeBuilder::new();
+        builder.set_variable_prefix("tenant_var_").unwrap();
+        let scheme = builder.build();
+        let variables = VariableScheme::new(&scheme, [("count".to_owned(), Type::Int)]).unwrap();
+
+        let mut missing_scheme = ExecutionContext::<()>::new(&scheme);
+        let error = (&mut missing_scheme)
+            .deserialize(&mut serde_json::Deserializer::from_str(
+                r#"{"tenant_var_.count":42}"#,
+            ))
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("variable values have not been configured")
+        );
+
+        for (json, message) in [
+            (r#"{"tenant_var_.unknown":42}"#, "unknown variable"),
+            (
+                r#"{"tenant_var_.count":1,"tenant_var_.count":2}"#,
+                "duplicate variable",
+            ),
+            (r#"{"tenant_var_.count":"wrong"}"#, "invalid type"),
+        ] {
+            let mut context = ExecutionContext::<()>::new(&scheme);
+            context.replace_variable_values(Some(VariableValues::new(&variables)));
+            let error = (&mut context)
+                .deserialize(&mut serde_json::Deserializer::from_str(json))
+                .unwrap_err();
+            assert!(error.to_string().contains(message), "{json}: {error}");
+        }
     }
 }
