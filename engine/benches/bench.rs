@@ -1,10 +1,3 @@
-use std::alloc::System;
-
-// Most of our usage will be via FFI as a dynamic library, so we're interested
-// in performance with system allocator and not jemalloc.
-#[global_allocator]
-static A: System = System;
-
 use criterion::{Bencher, Criterion, criterion_group, criterion_main};
 use std::clone::Clone;
 use std::fmt::Debug;
