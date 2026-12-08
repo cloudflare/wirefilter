@@ -2,7 +2,6 @@
 resolver = "2"
 members = [
   "engine",
-  "ffi",
   "fuzz/bytes",
   "fuzz/map-keys",
   "fuzz/raw-string",
@@ -20,7 +19,6 @@ ahash = { version = "0.8.12", default-features = false }
 arcstr = "1.2.0"
 backtrace = "0.3.76"
 bytes = "1.12.2"
-cbindgen = "0.29.4"
 cfg-if = "1.0.4"
 cidr = { version = "0.2.3", features = ["serde"] }
 criterion = "0.8.2"
@@ -32,9 +30,7 @@ getrandom = "0.4.3"
 indexmap = "2.14.2"
 indoc = "2.0.7"
 js-sys = "0.3.104"
-libc = "0.2.189"
 memchr = "2.8.3"
-num_enum = "0.7.6"
 rand = "0.10.2"
 regex-automata = "0.4.18"
 serde = { version = "1.0.229", features = ["derive"] }
@@ -46,9 +42,5 @@ wasm-bindgen = { version = "0.2.127", features = ["serde-serialize"] }
 wildcard = "0.3.0"
 wirefilter = { package = "wirefilter-engine", path = "engine" }
 
-[profile.dev]
-panic = "unwind"
-
 [profile.release]
 lto = true
-panic = "unwind"
