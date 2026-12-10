@@ -14,7 +14,7 @@ use thiserror::Error;
 #[derive(Debug)]
 struct VariableSchemeInner {
     scheme: Scheme,
-    entries: Vec<(VariableName, Type)>,
+    entries: Box<[(VariableName, Type)]>,
     names: HashMap<VariableName, usize>,
 }
 
@@ -148,7 +148,7 @@ impl VariableScheme {
         }
         Ok(Self(Arc::new(VariableSchemeInner {
             scheme: scheme.clone(),
-            entries,
+            entries: entries.into_boxed_slice(),
             names,
         })))
     }
@@ -372,6 +372,18 @@ impl<'e> VariableValues<'e> {
     #[inline]
     pub fn variable_scheme(&self) -> &VariableScheme {
         &self.variable_scheme
+    }
+
+    pub(crate) fn iter_assigned(&self) -> impl Iterator<Item = (&str, Option<&LhsValue<'e>>)> {
+        self.variable_scheme
+            .0
+            .entries
+            .iter()
+            .zip(&self.values)
+            .filter_map(|((name, _), slot)| match slot {
+                VariableSlot::Unassigned => None,
+                VariableSlot::Assigned(value) => Some((name.as_str(), value.as_ref())),
+            })
     }
 
     /// Removes all assignments while keeping the variable scheme and slots.
