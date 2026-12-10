@@ -597,19 +597,16 @@ impl<'de, U> DeserializeSeed<'de> for &mut ExecutionContext<'de, U> {
                             .and_then(|name| variables.get(name))
                     });
                     let field = self.0.scheme.get_field(&key).ok();
-                    if let Some(variable) = variable {
+                    if let (Some(variable), Some(values)) =
+                        (variable, self.0.variable_values.as_mut())
+                    {
                         if seen_variables[variable.index()] {
                             return Err(de::Error::custom(format!("duplicate variable: {key}")));
                         }
                         seen_variables[variable.index()] = true;
                         let value =
                             access.next_value_seed(OptionalLhsValueSeed(&variable.get_type()))?;
-                        self.0
-                            .variable_values
-                            .as_mut()
-                            .unwrap()
-                            .set(variable, value)
-                            .map_err(de::Error::custom)?;
+                        values.set(variable, value).map_err(de::Error::custom)?;
                     } else if let Some(field) = field {
                         let value = access
                             .next_value_seed::<LhsValueSeed<'_>>(LhsValueSeed(&field.get_type()))?;
@@ -662,13 +659,9 @@ impl<U> Serialize for ExecutionContext<'_, U> {
             }
         }
         if let Some(values) = &self.variable_values {
-            let variables = values.variable_scheme();
             let prefix = self.scheme().variable_prefix();
-            for variable in variables.iter() {
-                let name = format!("{prefix}{}", variable.name());
-                if values.is_assigned(variable).unwrap() {
-                    map.serialize_entry(&name, &values.get(variable).unwrap())?;
-                }
+            for (name, value) in values.iter_assigned() {
+                map.serialize_entry(&format!("{prefix}{name}"), &value)?;
             }
         }
 
