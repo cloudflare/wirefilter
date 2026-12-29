@@ -85,7 +85,7 @@ pub trait Visitor<'a>: Sized {
 /// Trait used to mutably visit all nodes in the AST.
 ///
 /// Note that this trait is dangerous and any modification
-/// to the AST should be done with cautions and respect
+/// to the AST should be done with caution and respect
 /// some invariants such as keeping type coherency.
 pub trait VisitorMut<'a>: Sized {
     // `Expr` node visitor methods
@@ -181,14 +181,14 @@ impl<'s> UsesVisitor<'s> {
 
 impl Visitor<'_> for UsesVisitor<'_> {
     fn visit_expr(&mut self, node: &impl Expr) {
-        // Stop visiting the AST once we have found one occurence of the field
+        // Stop visiting the AST once we have found one occurrence of the field
         if !self.uses {
             node.walk(self)
         }
     }
 
     fn visit_value_expr(&mut self, node: &impl ValueExpr) {
-        // Stop visiting the AST once we have found one occurence of the field
+        // Stop visiting the AST once we have found one occurrence of the field
         if !self.uses {
             node.walk(self)
         }
@@ -219,14 +219,14 @@ impl<'s> UsesListVisitor<'s> {
 
 impl Visitor<'_> for UsesListVisitor<'_> {
     fn visit_expr(&mut self, node: &impl Expr) {
-        // Stop visiting the AST once we have found one occurence of the field
+        // Stop visiting the AST once we have found one occurrence of the field
         if !self.uses {
             node.walk(self)
         }
     }
 
     fn visit_value_expr(&mut self, node: &impl ValueExpr) {
-        // Stop visiting the AST once we have found one occurence of the field
+        // Stop visiting the AST once we have found one occurrence of the field
         if !self.uses {
             node.walk(self)
         }

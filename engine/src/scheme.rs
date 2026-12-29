@@ -149,7 +149,7 @@ impl<'s> FieldRef<'s> {
         self.scheme.inner.fields[self.index].optional
     }
 
-    /// Returns the [`Scheme`](struct@Scheme) to which this field belongs to.
+    /// Returns the [`Scheme`](struct@Scheme) to which this field belongs.
     #[inline]
     pub fn scheme(&self) -> &'s Scheme {
         self.scheme
@@ -167,7 +167,7 @@ impl<'s> FieldRef<'s> {
     /// Reborrows the field relatively to the specified [`Scheme`] reference.
     ///
     /// Useful when you have a [`FieldRef`] borrowed from an owned [`Field`]
-    /// but you need to extend/change it's lifetime.
+    /// but you need to extend/change its lifetime.
     ///
     /// Panics if the field doesn't belong to the specified scheme.
     #[inline]
@@ -233,7 +233,7 @@ impl Field {
         self.scheme.inner.fields[self.index].optional
     }
 
-    /// Returns the [`Scheme`](struct@Scheme) to which this field belongs to.
+    /// Returns the [`Scheme`](struct@Scheme) to which this field belongs.
     #[inline]
     pub fn scheme(&self) -> &Scheme {
         &self.scheme
@@ -311,7 +311,7 @@ impl<'s> FunctionRef<'s> {
         self.index
     }
 
-    /// Returns the [`Scheme`](struct@Scheme) to which this function belongs to.
+    /// Returns the [`Scheme`](struct@Scheme) to which this function belongs.
     #[inline]
     pub fn scheme(&self) -> &'s Scheme {
         self.scheme
@@ -334,7 +334,7 @@ impl<'s> FunctionRef<'s> {
     /// Reborrows the function relatively to the specified [`Scheme`] reference.
     ///
     /// Useful when you have a [`FunctionRef`] borrowed from an owned [`Function`]
-    /// but you need to extend/change it's lifetime.
+    /// but you need to extend/change its lifetime.
     ///
     /// Panics if the function doesn't belong to the specified scheme.
     #[inline]
@@ -387,7 +387,7 @@ impl Function {
         self.index
     }
 
-    /// Returns the [`Scheme`](struct@Scheme) to which this function belongs to.
+    /// Returns the [`Scheme`](struct@Scheme) to which this function belongs.
     #[inline]
     pub fn scheme(&self) -> &Scheme {
         &self.scheme
@@ -570,7 +570,7 @@ impl<'s> ListRef<'s> {
     /// Reborrows the list relatively to the specified [`Scheme`] reference.
     ///
     /// Useful when you have a [`ListRef`] borrowed from an owned [`List`]
-    /// but you need to extend/change it's lifetime.
+    /// but you need to extend/change its lifetime.
     ///
     /// Panics if the list doesn't belong to the specified scheme.
     #[inline]

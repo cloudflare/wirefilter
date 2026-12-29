@@ -12,7 +12,7 @@ pub trait ListDefinition: Debug + Sync + Send {
     /// Deserializes a list matcher.
     ///
     /// This method is necessary to support deserialization of lists during the
-    /// the deserialization of an `ExecutionContext`.
+    /// deserialization of an `ExecutionContext`.
     fn deserialize_matcher<'de>(
         &self,
         ty: Type,

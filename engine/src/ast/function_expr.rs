@@ -30,7 +30,7 @@ pub enum FunctionCallArgExpr {
     /// A sub-expression which evaluates to either `true`/`false`
     /// or a list of `true`/`false`. It compiles to a [`CompiledExpr`]
     /// and is coerced into a [`CompiledValueExpr`]`.
-    // Renaming is necessary for backward compability.
+    // Renaming is necessary for backward compatibility.
     #[serde(rename = "SimpleExpr")]
     Logical(LogicalExpr),
 }
