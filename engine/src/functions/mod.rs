@@ -138,7 +138,7 @@ impl From<String> for FunctionArgInvalidConstantError {
 /// An error that occurs for a bad function parameter
 #[derive(Debug, PartialEq, Eq, Error)]
 pub enum FunctionParamError {
-    /// Function paramater value type has a different type than expected
+    /// Function parameter value type has a different type than expected
     #[error("expected {0}")]
     TypeMismatch(#[source] TypeMismatchError),
     /// Function parameter argument kind has a different kind than expected
@@ -173,7 +173,7 @@ impl From<FunctionArgInvalidConstantError> for FunctionParamError {
 /// Function parameter
 #[derive(Clone, Debug)]
 pub enum FunctionParam<'a> {
-    /// Contant function parameter (literal value)
+    /// Constant function parameter (literal value)
     Constant(&'a LiteralValue),
     /// Variable function parameter (field, or complex expressions)
     Variable(Type),
@@ -385,7 +385,7 @@ pub trait FunctionDefinition: Debug + Send + Sync {
         None
     }
     /// Given a slice of already checked parameters, checks that next_param is
-    /// correct. Return the expected the parameter definition.
+    /// correct. Return the expected parameter definition.
     fn check_param(
         &self,
         settings: &ParserSettings,
@@ -487,7 +487,7 @@ pub struct SimpleFunctionOptParam {
 pub struct SimpleFunctionDefinition {
     /// List of mandatory arguments.
     pub params: Box<[SimpleFunctionParam]>,
-    /// List of optional arguments that can be specified after manatory ones.
+    /// List of optional arguments that can be specified after mandatory ones.
     pub opt_params: Box<[SimpleFunctionOptParam]>,
     /// Function return type.
     pub return_type: Type,

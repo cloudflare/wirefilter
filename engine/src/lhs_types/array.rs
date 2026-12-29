@@ -14,7 +14,7 @@ use std::hash::{Hash, Hasher};
 use std::hint::unreachable_unchecked;
 
 // Ideally, we would want to use Cow<'a, LhsValue<'a>> here
-// but it doesnt work for unknown reasons
+// but it doesn't work for unknown reasons
 // See https://github.com/rust-lang/rust/issues/23707#issuecomment-557312736
 #[derive(Debug, Clone)]
 pub(crate) enum InnerArray<'a> {
@@ -248,7 +248,7 @@ impl<'a> Array<'a> {
         })
     }
 
-    /// Creates a new array form the specified vector.
+    /// Creates a new array from the specified vector.
     pub fn try_from_vec(
         val_type: impl Into<CompoundType>,
         vec: Vec<LhsValue<'a>>,
@@ -459,7 +459,7 @@ impl<'de> DeserializeSeed<'de> for &mut Array<'de> {
 }
 
 /// Typed wrapper over an `Array` which provides
-/// infaillible operations.
+/// infallible operations.
 #[repr(transparent)]
 pub struct TypedArray<'a, V>
 where

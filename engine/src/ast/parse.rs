@@ -168,7 +168,7 @@ impl<'s> FilterParser<'s> {
         }
     }
 
-    /// Returns the [`Scheme`](struct@Scheme) for which this parser has been constructor for.
+    /// Returns the [`Scheme`](struct@Scheme) for which this parser has been constructed.
     #[inline]
     pub fn scheme(&self) -> &'s Scheme {
         self.scheme

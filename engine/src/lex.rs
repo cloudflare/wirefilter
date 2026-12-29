@@ -27,7 +27,7 @@ pub enum LexErrorKind {
         radix: u32,
     },
 
-    /// Expected the next token to be a network address such a CIDR, IPv4 or
+    /// Expected the next token to be a network address such as a CIDR, IPv4 or
     /// IPv6 address
     #[error("{0}")]
     ParseNetwork(#[source] NetworkParseError),
@@ -56,7 +56,7 @@ pub enum LexErrorKind {
     /// input was too short
     #[error("expected {expected} {name}s, but found {actual}")]
     CountMismatch {
-        /// This is set to "character" for all occurences of this error
+        /// This is set to "character" for all occurrences of this error
         name: &'static str,
         /// The actual number of characters
         actual: usize,

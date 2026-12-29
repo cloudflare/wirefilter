@@ -499,7 +499,7 @@ impl<'de> DeserializeSeed<'de> for &mut Map<'de> {
 }
 
 /// Typed wrapper over a `Map` which provides
-/// infaillible operations.
+/// infallible operations.
 #[repr(transparent)]
 pub struct TypedMap<'a, V>
 where
@@ -541,13 +541,13 @@ impl<'a, V: IntoValue<'a>> TypedMap<'a, V> {
         self.as_map_mut().insert(key, value.into_value());
     }
 
-    /// Returns the number of elements in the array
+    /// Returns the number of elements in the map
     #[inline]
     pub fn len(&self) -> usize {
         self.as_map_ref().len()
     }
 
-    /// Returns true if the array contains no elements.
+    /// Returns true if the map contains no elements.
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.as_map_ref().is_empty()
@@ -664,7 +664,7 @@ impl<'a, V: IntoValue<'a>> TypedMap<'a, TypedMap<'a, V>> {
             })
     }
 
-    /// Returns a mutable reference to the value coressponding to the key or insert a new one.
+    /// Returns a mutable reference to the value corresponding to the key or insert a new one.
     pub fn get_or_insert(
         &mut self,
         key: Bytes<'a>,
@@ -714,7 +714,7 @@ impl<'a, V: IntoValue<'a>> TypedMap<'a, TypedArray<'a, V>> {
             })
     }
 
-    /// Returns a mutable reference to the value coressponding to the key or insert a new one.
+    /// Returns a mutable reference to the value corresponding to the key or insert a new one.
     pub fn get_or_insert(
         &mut self,
         key: Bytes<'a>,

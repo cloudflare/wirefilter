@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub enum PanicCatcherFallbackMode {
     /// Continue running the subsequent panic hooks.
     Continue,
-    /// Abort the program immediatly.
+    /// Abort the program immediately.
     Abort,
 }
 

@@ -152,7 +152,7 @@ impl<'i, 's> LexWith<'i, &FilterParser<'s>> for QuantifierArgExpr {
     }
 }
 
-/// LogicalExpr is a either a generic sub-expression
+/// LogicalExpr is either a generic sub-expression
 /// or a logical conjunction expression.
 #[derive(Debug, PartialEq, Eq, Clone, Hash, Serialize)]
 #[serde(untagged)]
